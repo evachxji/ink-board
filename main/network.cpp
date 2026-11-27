@@ -6,6 +6,7 @@
 #include <cstring>
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
+#include "esp_timer.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -140,6 +141,7 @@ bool request_json(const char *label, const char *url, const char *key, ResponseB
     config.crt_bundle_attach = esp_crt_bundle_attach;
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) return false;
+    const int64_t started_us = esp_timer_get_time();
     esp_http_client_set_header(client, "Accept", "application/json");
     if (key && std::strlen(key) > 0) {
         char authorization[384];
@@ -153,8 +155,12 @@ bool request_json(const char *label, const char *url, const char *key, ResponseB
     const int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
     const bool ok = result == ESP_OK && status == 200 && !response.overflow && response.length > 0;
-    if (ok) response.data[response.length] = '\0';
-    else ESP_LOGW(kTag, "%s refresh failed (result=%d, status=%d, bytes=%u, overflow=%d)",
+    if (ok) {
+        response.data[response.length] = '\0';
+        ESP_LOGI(kTag, "%s request: %u ms, %u bytes", label,
+                 static_cast<unsigned>((esp_timer_get_time() - started_us) / 1000),
+                 static_cast<unsigned>(response.length));
+    } else ESP_LOGW(kTag, "%s refresh failed (result=%d, status=%d, bytes=%u, overflow=%d)",
                   label, static_cast<int>(result), status, static_cast<unsigned>(response.length),
                   response.overflow ? 1 : 0);
     return ok;
@@ -214,8 +220,14 @@ bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *cont
         data.kimi[i].weekly.valid = false;
         if (std::strlen(kimi_keys[i]) > 0) {
             const char *label = i == 0 ? "Kimi 01" : "Kimi 02";
-            if (request_json(label, KIMI_USAGE_API_URL, kimi_keys[i], response))
-                changed = panel::parse_kimi_api_json(response.data, std::time(nullptr), i, data) || changed;
+            if (request_json(label, KIMI_USAGE_API_URL, kimi_keys[i], response)) {
+                const bool parsed = panel::parse_kimi_api_json(response.data, std::time(nullptr), i, data);
+                changed = parsed || changed;
+                ESP_LOGI(kTag, "%s quota: Slide(valid=%d,remaining=%d,reset=%lus), Week(valid=%d,remaining=%d)",
+                         label, data.kimi[i].interval.valid ? 1 : 0, data.kimi[i].interval.percent,
+                         static_cast<unsigned long>(data.kimi[i].interval.reset_seconds),
+                         data.kimi[i].weekly.valid ? 1 : 0, data.kimi[i].weekly.percent);
+            }
         }
         if (callback) callback(i == 0 ? FetchRegion::kKimi01 : FetchRegion::kKimi02, context);
     }

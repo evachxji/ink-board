@@ -85,9 +85,10 @@ bool parse_reset_time(const char *value, std::time_t &result) {
 bool parse_quota(cJSON *detail, cJSON *window, bool default_weekly,
                  std::time_t now, Quota &quota, bool &weekly) {
     if (!cJSON_IsObject(detail)) return false;
-    double used, limit;
-    if (!number(detail, "used", used) || !number(detail, "limit", limit) || limit <= 0)
-        return false;
+    double used = 0, limit;
+    // Unused sliding-window quotas omit "used" instead of sending zero.
+    if (object(detail, "used") && !number(detail, "used", used)) return false;
+    if (!number(detail, "limit", limit) || limit <= 0) return false;
     Quota updated = quota;
     updated.valid = true;
     const double rounded = used * 100.0 / limit;

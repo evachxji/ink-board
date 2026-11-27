@@ -58,6 +58,20 @@ int main() {
     assert(!panel::parse_kimi_api_json("{\"usage\":{\"used\":1}}", now, 1, data));
     assert(!panel::parse_kimi_api_json(kimi, now, 2, data));
 
+    // Kimi omits detail.used when a sliding-window quota has not been used.
+    const char *kimi_unused_slide = R"json({
+      "usage":{"used":"5","limit":"100","resetTime":"2025-11-30T16:00:00Z"},
+      "limits":[
+        {"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},
+         "detail":{"limit":"100","resetTime":"2025-11-27T17:57:00Z"}}
+      ]
+    })json";
+    data.kimi[0].interval.valid = false;
+    assert(panel::parse_kimi_api_json(kimi_unused_slide, now, 0, data));
+    assert(data.kimi[0].interval.valid);
+    assert(data.kimi[0].interval.percent == 100);
+    assert(data.kimi[0].interval.reset_seconds == 7020);
+
     std::puts("provider_json tests passed");
     return 0;
 }

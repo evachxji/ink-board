@@ -95,7 +95,7 @@ Authorization: Bearer {KIMI_CODE_API_KEY}
 
 国际站备用 host：`https://api.kimi.ai/coding/v1/usages`，密钥区域必须与 host 一致。
 
-这是 Kimi Code CLI 同源的额度接口，不是正式公开文档承诺长期稳定的开放 API；轮询应保持现有 5 分钟节奏，失败显示 `...` 并记录错误，不保留旧数据，不能高频重试。已用无效凭据验证该路径返回 401，而相邻错误路径返回 404；**已按本机官方 CLI 核对返回结构：`usage`、`limits[].detail`、`limits[].window`、`resetTime`；固件已实现解析。真实账号的线上响应仍须用户配置 Key 后验证**。
+这是 Kimi Code CLI 同源的额度接口，不是正式公开文档承诺长期稳定的开放 API；轮询应保持现有 5 分钟节奏，失败显示 `...` 并记录错误，不保留旧数据，不能高频重试。已用无效凭据验证该路径返回 401，而相邻错误路径返回 404；**已按本机官方 CLI 及两个真实账号核对返回结构：`usage`、`limits[].detail`、`limits[].window`、`resetTime`。滑动窗口完全未使用时，API 可能省略 `limits[].detail.used`，固件按 `used=0` 解析为剩余 100%；字段存在但格式无效时仍判定失败**。
 
 Kimi 官方说明显示：新会员使用滚动 5 小时窗口与月额度，周窗口仅适用于旧套餐。因此面板 `Week` 的实际语义需要以真实账号返回为准，不能假定所有账号都有周额度。
 
@@ -112,12 +112,12 @@ Authorization: Bearer {MOONSHOT_API_KEY}
 
 开放平台按量余额与 Kimi Code 订阅额度是两套产品、两套密钥，不能混用；该接口没有 Slide / Week 窗口，不能直接填充现有面板。
 
-## 接入前仍需要的本机配置
+## 接入与验证注意事项
 
 1. 在根目录 `config.h` 顶部填写 Wi-Fi SSID、密码，在底部填写两个 Kimi Code 账号各自的 API Key；该文件已加入 `.gitignore`，不要读取、打印或提交真实凭据。
 2. 若改用和风天气，需要专属 API Host 与 Key；采用 Open-Meteo 则不需要。
-3. 用真实 Key 核对 `/coding/v1/usages` 响应样例后，再定字段映射。
-4. 在 ESP32-S3 实板验证 HTTPS CA、响应大小及断网恢复；目前仅完成 PC 请求验证。
+3. 两个真实 Key 的线上响应已在实板核对；不要在日志中输出 Key、Authorization 或完整响应。
+4. ESP32-S3 实板 HTTPS CA、响应解析和局部刷新已验证；断线会持续自动重连。
 
 官方参考：
 
