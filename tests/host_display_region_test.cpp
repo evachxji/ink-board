@@ -13,21 +13,21 @@ int main() {
 
     assert(make_landscape_window({0, 0, 0, 0}, w));
     assert(w.rect.x0 == 0 && w.rect.x1 == 1 && w.rect.y0 == 0 && w.rect.y1 == 11);
-    assert(w.column_start == 0x2A && w.column_end == 0x2A);
+    assert(w.column_start == 0x12 && w.column_end == 0x12);
     assert(w.row_start == 0 && w.row_end == 0);
     assert(w.block_start == 72 && w.block_count == 3);
     assert(window_byte_count(w) == 3);
 
     assert(make_landscape_window({399, 299, 399, 299}, w));
     assert(w.rect.x0 == 398 && w.rect.x1 == 399 && w.rect.y0 == 288 && w.rect.y1 == 299);
-    assert(w.column_start == 0x12 && w.column_end == 0x12);
+    assert(w.column_start == 0x2A && w.column_end == 0x2A);
     assert(w.row_start == 199 && w.row_end == 199);
     assert(w.block_start == 0 && w.block_count == 3);
     assert(window_byte_count(w) == 3);
 
     assert(make_landscape_window({8, 42, 130, 124}, w));
     assert(w.rect.x0 == 8 && w.rect.x1 == 131 && w.rect.y0 == 36 && w.rect.y1 == 131);
-    assert(w.column_start == 32 && w.column_end == 39);
+    assert(w.column_start == 0x15 && w.column_end == 0x1C);
     assert(w.row_start == 4 && w.row_end == 65);
     assert(w.block_start == 42 && w.block_count == 24);
     assert(window_byte_count(w) == 62 * 24);

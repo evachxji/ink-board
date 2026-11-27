@@ -35,8 +35,11 @@ inline bool make_landscape_window(const DisplayRect &input, DisplayWindow &windo
     window.block_start = (300 - window.rect.y1 - 1) / 4;
     const int block_end = (300 - window.rect.y0 - 1) / 4;
     window.block_count = block_end - window.block_start + 1;
-    window.column_start = 0x12 + window.block_start / 3;
-    window.column_end = 0x12 + block_end / 3;
+    // CASET addresses increase from the visible top to bottom. Only the
+    // framebuffer block lookup is reversed; using block_start for CASET would
+    // write a top-region update at the bottom of the panel.
+    window.column_start = 0x12 + window.rect.y0 / 12;
+    window.column_end = 0x12 + window.rect.y1 / 12;
     window.row_start = window.rect.x0 / 2;
     window.row_end = window.rect.x1 / 2;
     return true;
