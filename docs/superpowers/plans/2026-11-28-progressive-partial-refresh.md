@@ -21,7 +21,7 @@
 
 ### 任务 1：ST7305 地址映射
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 测试整屏必须得到 `CASET=0x12..0x2A`、`RASET=0..0xC7`、75 个纵向块和 15000 字节；测试左上角单像素对齐到 `x=0..1/y=0..11`，右下角对齐到 `x=398..399/y=288..299`，并拒绝负坐标、反向矩形和超出 400×300 的输入。
 
@@ -36,19 +36,19 @@ assert(!make_landscape_window({-1, 0, 10, 10}, w));
 assert(!make_landscape_window({20, 20, 10, 10}, w));
 ```
 
-- [ ] **步骤 2：运行测试确认失败**
+- [x] **步骤 2：运行测试确认失败**
 
 运行 `python tests/run_host_tests.py`，预期因 `display_region.h` 或 `make_landscape_window` 不存在而编译失败。
 
-- [ ] **步骤 3：实现最少映射代码**
+- [x] **步骤 3：实现最少映射代码**
 
 `DisplayWindow` 保存对齐矩形、CASET/RASET、`block_start/block_count`。横屏 x 对齐到 2，y 对齐到 12；`block_start=(300-aligned_y1-1)/4`，`block_count=(aligned_y1-aligned_y0+1)/4`，`column_start=0x12+block_start/3`，`column_end=column_start+block_count/3-1`，`row_start=aligned_x0/2`，`row_end=aligned_x1/2`。
 
-- [ ] **步骤 4：运行测试确认通过**
+- [x] **步骤 4：运行测试确认通过**
 
 运行 `python tests/run_host_tests.py`，预期新增测试和现有测试全部通过。
 
-- [ ] **步骤 5：提交映射与测试**
+- [x] **步骤 5：提交映射与测试**
 
 ```powershell
 git add components/port_bsp/display_region.h tests/host_display_region_test.cpp tests/run_host_tests.py
@@ -57,7 +57,7 @@ git commit -m "test: 验证 ST7305 局部窗口映射"
 
 ### 任务 2：驱动局部上传与分接口回调
 
-- [ ] **步骤 1：增加驱动局部上传**
+- [x] **步骤 1：增加驱动局部上传**
 
 保留 `RLCD_Display()` 整屏行为，新增：
 
@@ -67,7 +67,7 @@ bool RLCD_DisplayRegion(int x0, int y0, int x1, int y1);
 
 有效矩形依次发送 CASET、RASET、RAMWR；对每个 `byte_x=row_start..row_end`，从 `DispBuffer[byte_x*75+block_start]` 上传 `block_count` 字节。无效矩形返回 `false`，不发送 SPI 数据。
 
-- [ ] **步骤 2：定义网络完成事件**
+- [x] **步骤 2：定义网络完成事件**
 
 ```cpp
 enum class FetchRegion { kWeather, kMarket, kBreadth, kKimi01, kKimi02, kAll };
@@ -78,15 +78,15 @@ bool fetch_panel_data(panel::PanelData &data,
 
 天气、行情、涨跌家数、每个 Kimi 请求及解析结束后立即调用对应事件；失败也调用，以便及时显示 `...`。可选聚合接口完成后使用 `kAll`。
 
-- [ ] **步骤 3：主程序按区域上传**
+- [x] **步骤 3：主程序按区域上传**
 
 `flush_display_regions(uint32_t mask)` 只重绘一次 canvas 和驱动 framebuffer，然后上传 mask 中的模块矩形。网络回调映射：天气→天气区；行情→金价和指数区；涨跌家数→涨跌家数区；Kimi01/02→各自账号区；`kAll`→全部网络区。
 
-- [ ] **步骤 4：构建验证**
+- [x] **步骤 4：构建验证**
 
 运行 `python tests/run_host_tests.py` 和 `idf.py build`，预期测试通过且固件链接成功。
 
-- [ ] **步骤 5：提交分接口局部刷新**
+- [x] **步骤 5：提交分接口局部刷新**
 
 ```powershell
 git add components/port_bsp/display_bsp.h components/port_bsp/display_bsp.cpp main/network.h main/network.cpp main/main.cpp
@@ -95,15 +95,15 @@ git commit -m "feat: 按接口局部刷新面板"
 
 ### 任务 3：本地周期更新和实机验收
 
-- [ ] **步骤 1：移除周期整屏刷新**
+- [x] **步骤 1：移除周期整屏刷新**
 
 启动时仍调用整屏 `flush_display()`；联网后状态、时钟、电池和温湿度只刷新状态区/天气温湿度区。60 秒本地更新与 300 秒网络周期保持不变；断网由有效数据变为失效时刷新全部网络区，避免旧数据残留。
 
-- [ ] **步骤 2：运行完整主机验证和预览**
+- [x] **步骤 2：运行完整主机验证和预览**
 
 运行 `python tests/run_host_tests.py`，预期所有测试通过；查看 `tests/dashboard_host_preview.png`，确认布局未改变。
 
-- [ ] **步骤 3：构建、烧录和串口验收**
+- [x] **步骤 3：构建、烧录和串口验收**
 
 运行 `build_flash.cmd COM4`，预期各段 `Hash of data verified`。抓取启动日志，预期天气区域的 `Dashboard region` 日志早于后续行情/Kimi，且周期日志不再出现整屏 `Dashboard rendered`。
 
