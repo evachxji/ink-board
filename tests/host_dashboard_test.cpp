@@ -1,0 +1,175 @@
+#include <cassert>
+#include <cstdio>
+#include <ctime>
+#include "canvas.h"
+#include "fonts.h"
+#include "dashboard.h"
+#include "panel_data.h"
+
+void expect_centered_text(const panel::Canvas &actual, int x0, int x1, int center_x, int y,
+                          const char *value, panel::FontKind kind) {
+    panel::Canvas expected;
+    expected.draw_text(center_x, y, value, 18, kind, panel::TextAnchor::kMiddle);
+    for (int yy = y; yy < y + 20; ++yy)
+        for (int xx = x0; xx <= x1; ++xx)
+            assert(actual.pixel(xx, yy) == expected.pixel(xx, yy));
+}
+
+void use_live_demo(panel::PanelData &data) {
+    data.wifi_strength = 4;
+    data.weather_valid = true;
+    data.weather_code = 0;
+    data.gold_valid = true;
+    data.gold_price = 946.80;
+    const double points[] = {3876.42, 4612.38, 3056.18};
+    const double changes[] = {0.42, 0.68, -0.21};
+    for (int i = 0; i < 3; ++i) {
+        data.indices[i].value = points[i];
+        data.indices[i].change_percent = changes[i];
+        data.indices_valid[i] = true;
+    }
+    data.stocks_up = 3482;
+    data.stocks_down = 1786;
+    data.breadth_valid = true;
+    data.kimi[0].interval = {68, 8040, true};
+    data.kimi[0].weekly = {85, 265500, true};
+    data.kimi[1].interval = {42, 2880, true};
+    data.kimi[1].weekly = {63, 435960, true};
+}
+
+int main() {
+    panel::Canvas canvas;
+    assert(panel::Canvas::kWidth == 400);
+    assert(panel::Canvas::kHeight == 300);
+    assert(canvas.data().size() == 15000);
+    const std::size_t initial_black = canvas.black_count();
+    canvas.set_pixel(-1, 0, true);
+    canvas.set_pixel(400, 299, true);
+    canvas.fill_rect(-4, -4, 9, 9, true);
+    assert(canvas.black_count() > initial_black);
+
+    const panel::BitmapFont *cn12 = panel::find_font(12, false);
+    assert(cn12 && panel::find_glyph(cn12, 'W') && panel::find_glyph(cn12, 'I'));
+    assert(panel::find_font(27, false) && panel::find_font(20, false));
+    assert(panel::find_font(16, false) && panel::find_font(20, true));
+    assert(panel::find_font(18, true) && panel::find_font(24, true));
+    const panel::BitmapFont *status_font = panel::find_font(16, true);
+    assert(status_font);
+    const panel::Glyph *status_9 = panel::find_glyph(status_font, '9');
+    const panel::Glyph *status_percent = panel::find_glyph(status_font, '%');
+    assert(status_9 && status_9->advance == 9 && status_9->width == 7 && status_9->height == 11);
+    assert(status_percent && status_percent->advance == 13 && status_percent->width == 11);
+    assert(panel::kStatusCapsuleWidth == 115 && panel::kStatusCapsuleHeight == 28);
+    assert(panel::kWifiWidth == 24 && panel::kWifiHeight == 24 && panel::kWifiStride == 3);
+    const panel::BitmapFont *cn18 = panel::find_font(18, false);
+    assert(cn18 && panel::find_glyph(cn18, 0x6caa) && panel::find_glyph(cn18, 0x521b));  // 沪 创
+    assert(panel::find_glyph(panel::find_font(18, false), 0x80a1));  // 股
+    canvas.clear();
+    canvas.draw_text(0, 0, "多云", 18, panel::FontKind::kChinese);
+    assert(canvas.black_count() > 0);
+
+    canvas.clear();
+    panel::PanelData demo = panel::demo_panel_data();
+    use_live_demo(demo);
+    std::tm now = {};
+    now.tm_year = 126; now.tm_mon = 10; now.tm_mday = 27;
+    now.tm_hour = 14; now.tm_min = 26; now.tm_wday = 5;
+    panel::set_panel_clock(demo, now);
+    panel::render_dashboard(canvas, demo);
+    assert(!canvas.pixel(0, 0));
+    assert(!canvas.pixel(399, 0));
+    assert(!canvas.pixel(0, 299));
+    assert(!canvas.pixel(399, 299));
+    assert(canvas.pixel(8, 34));
+    assert(canvas.pixel(254, 42));
+    assert(canvas.pixel(277, 18));  // 115x28, radius-14 reference capsule
+    assert(!canvas.pixel(277, 4) && !canvas.pixel(391, 4));
+    assert(canvas.pixel(303, 10));  // exact ui_img_wifi bitmap at (295, 6)
+    assert(canvas.pixel(326, 11) && canvas.pixel(329, 15) && canvas.pixel(345, 15));
+    assert(canvas.black_count() > 7000);
+    // Declining hatch must stay inside the bar instead of leaking above its top edge.
+    for (int y = 250; y < 262; ++y)
+        for (int x = 8; x <= 88; ++x)
+            assert(!canvas.pixel(x, y));
+    // Keep one clean diagonal boundary; the advancing side has no extra separators.
+    assert(!canvas.pixel(91, 263) && canvas.pixel(92, 263));
+    assert(!canvas.pixel(85, 275) && canvas.pixel(86, 275));
+    for (int y = 263; y <= 275; ++y)
+        for (int x = 97; x <= 245; ++x)
+            assert(canvas.pixel(x, y));
+    demo.wifi_strength = 0;
+    panel::render_dashboard(canvas, demo);
+    assert(canvas.pixel(296, 7));  // exact ui_img_wifi_off bitmap
+    demo.wifi_strength = 4;
+    panel::render_dashboard(canvas, demo);
+    assert(!canvas.pixel(296, 7));
+    demo.battery_percent = 50;
+    panel::render_dashboard(canvas, demo);
+    assert(canvas.pixel(329, 15) && canvas.pixel(333, 15));
+    assert(!canvas.pixel(337, 15));  // medium battery has two cells
+    demo.battery_percent = 10;
+    panel::render_dashboard(canvas, demo);
+    assert(canvas.pixel(329, 15));
+    assert(!canvas.pixel(333, 15) && !canvas.pixel(337, 15));  // low battery has one cell
+    demo.wifi_strength = 4;
+    demo.battery_percent = 93;
+    panel::render_dashboard(canvas, demo);
+    int group_left = 247, group_top = 118, group_right = -1, group_bottom = -1;
+    for (int y = 36; y < 118; ++y) {
+        for (int x = 8; x <= 246; ++x) {
+            if (!canvas.pixel(x, y)) continue;
+            if (x < group_left) group_left = x;
+            if (x > group_right) group_right = x;
+            if (y < group_top) group_top = y;
+            if (y > group_bottom) group_bottom = y;
+        }
+    }
+    assert(group_left + group_right >= 253 && group_left + group_right <= 255);
+    assert(group_top + group_bottom >= 152 && group_top + group_bottom <= 154);
+    assert(canvas.pixel(95, 98) && canvas.pixel(120, 62));
+    panel::Canvas bold_text;
+    bold_text.draw_text(383, 9, "93%", 16, panel::FontKind::kNumeric, panel::TextAnchor::kRight);
+    bold_text.draw_text(384, 9, "93%", 16, panel::FontKind::kNumeric, panel::TextAnchor::kRight);
+    for (int y = 9; y < 26; ++y)
+        for (int x = 350; x <= 384; ++x)
+            assert(canvas.pixel(x, y) == bold_text.pixel(x, y));
+    bold_text.clear();
+    bold_text.draw_text(264, 69, "Slide", 15);
+    bold_text.draw_text(265, 69, "Slide", 15);
+    for (int y = 69; y < 86; ++y)
+        for (int x = 264; x <= 312; ++x)
+            assert(canvas.pixel(x, y) == bold_text.pixel(x, y));
+    assert(canvas.pixel(84, 130) && canvas.pixel(164, 130));
+    assert(canvas.pixel(100, 211));
+    const int centers[] = {46, 124, 206};
+    const int cell_left[] = {9, 85, 165};
+    const int cell_right[] = {83, 163, 246};
+    const char *points[] = {"3876.42", "4612.38", "3056.18"};
+    const char *changes[] = {"+0.42%↑", "+0.68%↑", "-0.21%↓"};
+    for (int i = 0; i < 3; ++i) {
+        expect_centered_text(canvas, cell_left[i], cell_right[i], centers[i], 130,
+                             demo.indices[i].name, panel::FontKind::kChinese);
+        expect_centered_text(canvas, cell_left[i], cell_right[i], centers[i], 160,
+                             points[i], panel::FontKind::kNumeric);
+        expect_centered_text(canvas, cell_left[i], cell_right[i], centers[i], 190,
+                             changes[i], panel::FontKind::kNumeric);
+    }
+    panel::clear_network_data(demo);
+    demo.wifi_strength = 0;
+    panel::render_dashboard(canvas, demo);
+    for (int i = 0; i < 3; ++i) {
+        expect_centered_text(canvas, cell_left[i], cell_right[i], centers[i], 160,
+                             "...", panel::FontKind::kNumeric);
+        expect_centered_text(canvas, cell_left[i], cell_right[i], centers[i], 190,
+                             "...", panel::FontKind::kNumeric);
+    }
+    for (int y = 263; y <= 275; ++y)
+        for (int x = 97; x <= 245; ++x)
+            assert(!canvas.pixel(x, y));  // No fabricated advancing bar while offline.
+    assert(canvas.save_pbm("tests/dashboard_host.pbm"));
+    std::printf("dashboard tests passed; black pixels=%u\n",
+                static_cast<unsigned>(canvas.black_count()));
+    return 0;
+}
+
+

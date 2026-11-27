@@ -1,0 +1,127 @@
+# 数据源调研（2026-11-27）
+
+本文件只确定数据源，尚未把请求逻辑接入固件。PC 端实测通过的接口不代表已经通过 ESP32-S3 的 TLS、DNS 和长时间轮询验证。
+
+## 推荐接入组合
+
+| 面板数据 | 主数据源 | 鉴权 | PC 实测 |
+|---|---|---|---|
+| 当前公网 IP 所在地天气图标 | Open-Meteo | 无 | 200，返回 `current.weather_code` |
+| 本地温湿度 | SHTC3，继续使用现有驱动 | 无 | 不访问天气接口 |
+| 上证、沪深300、创业板指 | 东方财富 `ulist.np/get` | 无 | 200，一次返回三项 |
+| 金价（人民币/克） | 东方财富 Au99.99（黄金9999） | 无 | 200，可与指数合并请求 |
+| 涨跌/下跌家数 | 东方财富涨跌分布 | 无 | 200，需按分布桶求和 |
+| Kimi 01 / 02 的 Slide / Week | Kimi Code `coding/v1/usages` | 各账号 Code API Key | 无有效 Key 返回 401，端点存在 |
+| Kimi 开放平台余额（备用，不用于替代订阅额度） | Moonshot `/v1/users/me/balance` | 开放平台 API Key | 无有效 Key 返回 401，端点存在 |
+
+### 1. 天气（只取天气状况，不取温湿度）
+
+每次刷新先请求 `https://ipwho.is/`，读取 `latitude` 和 `longitude`，再动态生成以下请求（不再固定鹿城区）：
+
+```text
+https://api.open-meteo.com/v1/forecast?latitude={IP定位纬度}&longitude={IP定位经度}&current=weather_code&timezone=auto
+```
+
+使用字段：`current.weather_code`（WMO 天气码）。后续接入时将天气码映射到现有黑白天气图标；当前面板 JSON 尚无天气状况字段，需要补充，不能用网络温度覆盖 SHTC3。
+
+备用（有正式文档、需要注册）：和风天气，使用控制台分配的专属 API Host，不再固定使用 `devapi.qweather.com`：
+
+```text
+https://{API_HOST}/v7/weather/now?location=120.674231,28.003352&key={QWEATHER_KEY}
+```
+
+使用字段：`now.text` 或 `now.icon`。实测旧公共 host 返回 `403 Invalid Host`，因此专属 host 必须由账号配置提供。
+
+### 2. 指数与金价
+
+一次请求三大指数：
+
+```text
+https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006&fields=f2,f3,f12,f14&fltt=2
+```
+
+- `1.000001`：上证指数。
+- `1.000300`：沪深300。
+- `0.399006`：创业板指。
+- 数组 `data.diff[]`：`f14` 名称、`f2` 最新点位、`f3` 涨跌幅百分比。
+- `fltt=2` 让价格及百分比直接以小数返回，避免默认整数倍率造成误读。
+
+可将金价合并在同一请求中：
+
+```text
+https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006,118.AU9999&fields=f2,f3,f12,f14&fltt=2
+```
+
+`118.AU9999` 返回名称为“黄金9999”，`f2` 为人民币/克价格。面板若继续显示“金价”，应在接入说明中明确采用 Au99.99，而不是金店饰品金价。
+
+其他常用指数代码（按需添加，不扩大当前三列布局）：
+
+| 指数 | secid |
+|---|---|
+| 深证成指 | `0.399001` |
+| 科创50 | `1.000688` |
+| 中证500 | `1.000905` |
+| 中证1000 | `1.000852` |
+| 北证50 | `0.899050` |
+
+备用：新浪文本接口，需要请求头 `Referer: https://finance.sina.com.cn/`：
+
+```text
+https://hq.sinajs.cn/list=s_sh000001,s_sh000300,s_sz399006
+```
+
+金价备用（民生金，不是 Au99.99）：
+
+```text
+https://api.jdjygold.com/gw/generic/hj/h5/m/latestPrice
+```
+
+使用字段：`resultData.datas.price`（字符串价格）。国际现货备用为 `https://goldprice.dev/v1/spot/XAU`；免费档实测返回延迟 15 分钟且默认单位为 USD/金衡盎司，不建议作为当前人民币/克金价主源。
+
+### 3. 上涨 / 下跌家数
+
+```text
+https://push2ex.eastmoney.com/getTopicZDFenBu?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt
+```
+
+`data.fenbu` 是 `[{"-1":71},{"10":1332}, ...]` 形式的分布桶。正键的值求和为上涨家数，负键求和为下跌家数，`0` 为平盘。该口径与全部沪深证券列表可能不完全相同，接入时应固定此口径，不把它描述成全市场精确总数。
+
+### 4. Kimi Code 订阅额度（对应面板 Slide / Week）
+
+```text
+GET https://api.kimi.com/coding/v1/usages
+Authorization: Bearer {KIMI_CODE_API_KEY}
+```
+
+国际站备用 host：`https://api.kimi.ai/coding/v1/usages`，密钥区域必须与 host 一致。
+
+这是 Kimi Code CLI 同源的额度接口，不是正式公开文档承诺长期稳定的开放 API；轮询应保持现有 5 分钟节奏，失败显示 `...` 并记录错误，不保留旧数据，不能高频重试。已用无效凭据验证该路径返回 401，而相邻错误路径返回 404；**已按本机官方 CLI 核对返回结构：`usage`、`limits[].detail`、`limits[].window`、`resetTime`；固件已实现解析。真实账号的线上响应仍须用户配置 Key 后验证**。
+
+Kimi 官方说明显示：新会员使用滚动 5 小时窗口与月额度，周窗口仅适用于旧套餐。因此面板 `Week` 的实际语义需要以真实账号返回为准，不能假定所有账号都有周额度。
+
+### 5. Kimi 开放平台余额（另一类账户）
+
+官方文档：https://platform.kimi.com/docs/api/balance
+
+```text
+GET https://api.moonshot.cn/v1/users/me/balance
+Authorization: Bearer {MOONSHOT_API_KEY}
+```
+
+返回 `data.available_balance`、`data.voucher_balance`、`data.cash_balance`，单位为人民币元。国际站端点为 `https://api.kimi.ai/v1/users/me/balance`。
+
+开放平台按量余额与 Kimi Code 订阅额度是两套产品、两套密钥，不能混用；该接口没有 Slide / Week 窗口，不能直接填充现有面板。
+
+## 接入前仍需要的本机配置
+
+1. 在根目录 `config.h` 顶部填写 Wi-Fi SSID、密码，在底部填写两个 Kimi Code 账号各自的 API Key；该文件已加入 `.gitignore`，不要读取、打印或提交真实凭据。
+2. 若改用和风天气，需要专属 API Host 与 Key；采用 Open-Meteo 则不需要。
+3. 用真实 Key 核对 `/coding/v1/usages` 响应样例后，再定字段映射。
+4. 在 ESP32-S3 实板验证 HTTPS CA、响应大小及断网恢复；目前仅完成 PC 请求验证。
+
+官方参考：
+
+- Open-Meteo：https://open-meteo.com/en/docs
+- Kimi Code 平台区别：https://www.kimi.com/code/docs/
+- Kimi 会员额度说明：https://www.kimi.com/code/docs/kimi-code/membership.html
+- Kimi 开放平台余额：https://platform.kimi.com/docs/api/balance

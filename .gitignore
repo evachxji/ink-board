@@ -1,0 +1,14 @@
+build/
+sdkconfig
+sdkconfig.old
+config.h
+panel_config.h
+dependencies.lock
+managed_components/
+tests/*.exe
+tests/*.o
+tests/*.pbm
+tests/*.png
+__pycache__/
+*.pyc
+docs/latest-serial.log

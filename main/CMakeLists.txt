@@ -1,0 +1,26 @@
+idf_component_register(
+    SRCS
+        "main.cpp"
+        "battery.cpp"
+        "canvas.cpp"
+        "dashboard.cpp"
+        "panel_data.cpp"
+        "panel_json.cpp"
+        "provider_json.cpp"
+        "network.cpp"
+        "shtc3.cpp"
+    INCLUDE_DIRS "." ".."
+    PRIV_REQUIRES
+        port_bsp
+        esp_wifi
+        esp_event
+        esp_netif
+        lwip
+        nvs_flash
+        esp_http_client
+        mbedtls
+        json
+        esp_timer
+        esp_driver_i2c
+        esp_adc
+)
