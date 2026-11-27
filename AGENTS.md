@@ -28,7 +28,7 @@ ESP32-S3-RLCD-4.2 的 400×300、1-bit 数据面板。固件直接绘制 framebu
 ## 目录与关键实现
 
 - `main/dashboard.cpp`：屏幕布局；视觉修改后必须重新生成并目检主机预览。
-- `main/network.cpp`：Wi-Fi、SNTP 和各数据源请求；保持现有 5 分钟刷新节奏。
+- `main/network.cpp`：Wi-Fi、SNTP 和各数据源并行请求；天气/行情/Kimi 每 5 分钟，SNTP 每 30 分钟，IP 定位每 24 小时；KEY 只强制定位与天气。任务并行调度，最多 3 条并发 TLS，响应缓冲区使用 PSRAM。
 - `main/provider_json.cpp`：IP 定位、天气、行情、涨跌家数和 Kimi Code 响应解析。
 - `main/panel_data.*`：面板数据结构和本地数据衰减。
 - `main/fonts.h`：生成文件，不手工编辑；由 `tools/generate_fonts.py` 生成。
@@ -38,7 +38,7 @@ ESP32-S3-RLCD-4.2 的 400×300、1-bit 数据面板。固件直接绘制 framebu
 ## 数据规则
 
 - 温湿度只使用本机 SHTC3，网络天气不得覆盖传感器值。
-- 天气先通过当前公网 IP 获取大致经纬度，再请求 Open-Meteo；不要恢复为固定城市。
+- 天气通过当前公网 IP 获取大致经纬度，再请求 Open-Meteo；定位缓存 24 小时，开机和 KEY 强制更新，不要恢复为固定城市。
 - 金价默认东方财富 Au99.99（人民币/克），不是金店饰品价。
 - 三个指数固定为上证、沪深300、创业板；涨跌幅显示剩余方向箭头时不要改变整体居中。
 - Kimi 只使用 `https://api.kimi.com/coding/v1/usages` 编程额度接口，不换用开放平台余额接口。

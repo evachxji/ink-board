@@ -4,11 +4,13 @@
 #include <ctime>
 #include <sys/time.h>
 
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/event_groups.h"
 
 #include "battery.h"
 #include "canvas.h"
@@ -17,6 +19,7 @@
 #include "network.h"
 #include "panel_data.h"
 #include "panel_utils.h"
+#include "refresh_schedule.h"
 #include "shtc3.h"
 
 namespace {
@@ -28,6 +31,10 @@ Shtc3 sensor;
 Battery battery;
 bool sensor_have_reading = false;
 bool battery_have_reading = false;
+EventGroupHandle_t key_events = nullptr;
+const int kKeyEventBit = BIT0;
+
+void update_clock_from_system();
 
 const uint32_t kRegionStatus = 1U << 0;
 const uint32_t kRegionWeather = 1U << 1;
@@ -93,7 +100,38 @@ void on_fetch_region(panel_network::FetchRegion region, void *) {
         case FetchRegion::kKimi01: flush_display_regions(kRegionKimi01); break;
         case FetchRegion::kKimi02: flush_display_regions(kRegionKimi02); break;
         case FetchRegion::kAll: flush_display_regions(kRegionNetwork); break;
+        case FetchRegion::kTime:
+            update_clock_from_system();
+            flush_display_regions(kRegionStatus);
+            break;
     }
+}
+
+void key_task(void *) {
+    gpio_config_t config = {};
+    config.pin_bit_mask = 1ULL << 18;
+    config.mode = GPIO_MODE_INPUT;
+    config.pull_up_en = GPIO_PULLUP_ENABLE;
+    ESP_ERROR_CHECK(gpio_config(&config));
+    KeyDebounce debounce;
+    for (;;) {
+        if (debounce.update(gpio_get_level(GPIO_NUM_18) == 0,
+                            static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS)))
+            xEventGroupSetBits(key_events, kKeyEventBit);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+void start_key_task() {
+    key_events = xEventGroupCreate();
+    if (!key_events || xTaskCreate(key_task, "KEY", 3072, nullptr, 2, nullptr) != pdPASS)
+        ESP_LOGE(kTag, "KEY task initialization failed");
+}
+
+bool consume_key_event() {
+    if (!key_events || !(xEventGroupGetBits(key_events) & kKeyEventBit)) return false;
+    xEventGroupClearBits(key_events, kKeyEventBit);
+    return true;
 }
 
 
@@ -176,14 +214,15 @@ extern "C" void app_main(void) {
     }
     sample_battery();
     flush_display();
+    start_key_task();
 
     if (panel_network::wifi_configured()) {
         panel_network::start_wifi();
         if (panel_network::wait_for_wifi(20000)) {
             data.wifi_strength = panel_network::signal_bars();
-            if (panel_network::sync_time(15000)) update_clock_from_system();
             flush_display_regions(kRegionStatus);
-            if (panel_network::fetch_panel_data(data, on_fetch_region)) ESP_LOGI(kTag, "Remote panel data applied");
+            if (panel_network::fetch_panel_data(data, on_fetch_region, nullptr, true))
+                ESP_LOGI(kTag, "Remote panel data applied");
         } else {
             ESP_LOGW(kTag, "Wi-Fi connection timed out; keeping local panel data");
         }
@@ -196,27 +235,44 @@ extern "C" void app_main(void) {
     flush_display_regions(kRegionStatus | kRegionWeather);
 
     int64_t last_fetch = esp_timer_get_time() / 1000000;
+    int64_t last_minute = last_fetch;
     bool wifi_was_connected = panel_network::wifi_connected();
     TickType_t last_wake = xTaskGetTickCount();
     for (;;) {
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(60000));
-        panel::tick_panel(data, 60);
-        update_clock_from_system();
-        const bool wifi_now_connected = panel_network::wifi_connected();
-        data.wifi_strength = panel_network::signal_bars();
-        if (!wifi_now_connected && wifi_was_connected) {
-            panel::clear_network_data(data);
-            flush_display_regions(kRegionNetwork);
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(25));
+        if (consume_key_event()) {
+            ESP_LOGI(kTag, "KEY pressed: refreshing IP location and weather");
+            if (panel_network::wifi_connected()) {
+                panel_network::fetch_panel_data(data, on_fetch_region, nullptr, true, true);
+                wifi_was_connected = panel_network::wifi_connected();
+            } else {
+                data.weather_valid = false;
+                flush_display_regions(kRegionWeather);
+            }
         }
-        wifi_was_connected = wifi_now_connected;
-        const int64_t now = esp_timer_get_time() / 1000000;
+
+        int64_t now = esp_timer_get_time() / 1000000;
+        if (now - last_minute >= 60) {
+            last_minute += 60;
+            panel::tick_panel(data, 60);
+            update_clock_from_system();
+            const bool wifi_now_connected = panel_network::wifi_connected();
+            data.wifi_strength = panel_network::signal_bars();
+            if (!wifi_now_connected && wifi_was_connected) {
+                panel::clear_network_data(data);
+                flush_display_regions(kRegionNetwork);
+            }
+            wifi_was_connected = wifi_now_connected;
+            sample_sensor();
+            sample_battery();
+            flush_display_regions(kRegionMinute);
+        }
+
+        now = esp_timer_get_time() / 1000000;
         if (now - last_fetch >= 300) {
             panel_network::fetch_panel_data(data, on_fetch_region);
             wifi_was_connected = panel_network::wifi_connected();
-            last_fetch = now;
+            last_fetch = esp_timer_get_time() / 1000000;
         }
-        sample_sensor();
-        sample_battery();
-        flush_display_regions(kRegionMinute);
     }
 }

@@ -6,6 +6,7 @@
 #include <cstring>
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -14,17 +15,22 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "config.h"
 #include "panel_config.h"
 #include "panel_json.h"
 #include "provider_json.h"
 #include "panel_utils.h"
+#include "refresh_schedule.h"
 
 namespace panel_network {
 namespace {
 const char *kTag = "network";
 const int kConnectedBit = BIT0;
 EventGroupHandle_t events = nullptr;
+SemaphoreHandle_t http_slots = nullptr;
 bool netif_ready = false;
 bool wifi_started = false;
 bool sntp_started = false;
@@ -72,6 +78,7 @@ bool wifi_configured() { return std::strlen(WIFI_SSID) > 0; }
 void start_wifi() {
     if (wifi_started || !wifi_configured()) return;
     if (!events) events = xEventGroupCreate();
+    if (!http_slots) http_slots = xSemaphoreCreateCounting(3, 3);
     if (!netif_ready) {
         ESP_ERROR_CHECK(esp_netif_init());
         ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -121,6 +128,8 @@ bool sync_time(uint32_t timeout_ms) {
         esp_sntp_setservername(1, const_cast<char *>("pool.ntp.org"));
         esp_sntp_init();
         sntp_started = true;
+    } else {
+        esp_sntp_restart();
     }
     const TickType_t start = xTaskGetTickCount();
     while (esp_sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED) {
@@ -130,7 +139,8 @@ bool sync_time(uint32_t timeout_ms) {
     return true;
 }
 
-bool request_json(const char *label, const char *url, const char *key, ResponseBuffer &response) {
+bool request_json(const char *label, const char *url, const char *key, ResponseBuffer &response,
+                  esp_err_t *error_out = nullptr) {
     response.length = 0;
     response.overflow = false;
     esp_http_client_config_t config = {};
@@ -141,6 +151,7 @@ bool request_json(const char *label, const char *url, const char *key, ResponseB
     config.crt_bundle_attach = esp_crt_bundle_attach;
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) return false;
+    if (http_slots) xSemaphoreTake(http_slots, portMAX_DELAY);
     const int64_t started_us = esp_timer_get_time();
     esp_http_client_set_header(client, "Accept", "application/json");
     if (key && std::strlen(key) > 0) {
@@ -152,8 +163,10 @@ bool request_json(const char *label, const char *url, const char *key, ResponseB
             ESP_LOGW(kTag, "%s key too long; request will be unauthenticated", label);
     }
     const esp_err_t result = esp_http_client_perform(client);
+    if (error_out) *error_out = result;
     const int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
+    if (http_slots) xSemaphoreGive(http_slots);
     const bool ok = result == ESP_OK && status == 200 && !response.overflow && response.length > 0;
     if (ok) {
         response.data[response.length] = '\0';
@@ -166,80 +179,252 @@ bool request_json(const char *label, const char *url, const char *key, ResponseB
     return ok;
 }
 
-bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *context) {
-    if (!wifi_connected()) {
-        panel::clear_network_data(data);
-        return false;
-    }
-    ResponseBuffer response = {};
-    response.capacity = 16384;
-    response.data = static_cast<char *>(std::malloc(response.capacity));
-    if (!response.data) {
-        panel::clear_network_data(data);
-        return false;
-    }
-    bool changed = false;
+namespace {
+struct FetchMessage {
+    FetchRegion region;
+    char *json;
+    bool ok;
+};
 
-    data.weather_valid = false;
-    double latitude = 0, longitude = 0;
-    if (request_json("Location", IP_LOCATION_API_URL, "", response) &&
-        panel::parse_ip_location_json(response.data, latitude, longitude)) {
+struct HttpTaskArgs {
+    QueueHandle_t queue;
+    const char *label;
+    const char *url;
+    const char *key;
+    FetchRegion region;
+};
+
+struct WeatherTaskArgs {
+    QueueHandle_t queue;
+    bool force_location;
+};
+
+int64_t last_sntp_us = 0;
+int64_t last_location_us = 0;
+double cached_latitude = 0;
+double cached_longitude = 0;
+bool location_valid = false;
+
+char *request_json_alloc(const char *label, const char *url, const char *key = "") {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        ResponseBuffer response = {};
+        response.capacity = 16384;
+        response.data = static_cast<char *>(heap_caps_malloc(response.capacity, MALLOC_CAP_SPIRAM));
+        if (!response.data) return nullptr;
+        esp_err_t result = ESP_OK;
+        if (request_json(label, url, key, response, &result)) return response.data;
+        std::free(response.data);
+        if (result != ESP_ERR_HTTP_CONNECT || attempt == 2) return nullptr;
+        vTaskDelay(pdMS_TO_TICKS(500 * (attempt + 1)));
+    }
+    return nullptr;
+}
+
+void queue_result(QueueHandle_t queue, FetchRegion region, char *json, bool ok) {
+    FetchMessage message = {region, json, ok};
+    xQueueSend(queue, &message, portMAX_DELAY);
+}
+
+void http_task(void *parameter) {
+    auto *args = static_cast<HttpTaskArgs *>(parameter);
+    char *json = request_json_alloc(args->label, args->url, args->key);
+    queue_result(args->queue, args->region, json, json != nullptr);
+    vTaskDelete(nullptr);
+}
+
+void weather_task(void *parameter) {
+    auto *args = static_cast<WeatherTaskArgs *>(parameter);
+    const int64_t now_us = esp_timer_get_time();
+    bool have_location = location_valid;
+    if (args->force_location || refresh_due(last_location_us, now_us, kLocationIntervalUs)) {
+        have_location = false;
+        char *json = request_json_alloc("Location", IP_LOCATION_API_URL);
+        double latitude = 0, longitude = 0;
+        if (json && panel::parse_ip_location_json(json, latitude, longitude)) {
+            cached_latitude = latitude;
+            cached_longitude = longitude;
+            last_location_us = esp_timer_get_time();
+            location_valid = true;
+            have_location = true;
+            ESP_LOGI(kTag, "IP location updated; next automatic refresh after 24 hours");
+        } else {
+            location_valid = false;
+            ESP_LOGW(kTag, "IP location refresh failed; weather unavailable");
+        }
+        std::free(json);
+    }
+
+    char *json = nullptr;
+    if (have_location) {
         char weather_url[512];
         const int written = std::snprintf(weather_url, sizeof(weather_url),
             "%s?latitude=%.6f&longitude=%.6f&current=weather_code&timezone=auto",
-            WEATHER_API_URL, latitude, longitude);
-        if (written > 0 && static_cast<size_t>(written) < sizeof(weather_url) &&
-            request_json("Weather", weather_url, "", response))
-            changed = panel::parse_weather_api_json(response.data, data) || changed;
+            WEATHER_API_URL, cached_latitude, cached_longitude);
+        if (written > 0 && static_cast<size_t>(written) < sizeof(weather_url))
+            json = request_json_alloc("Weather", weather_url);
     }
-    if (!data.weather_valid) changed = true;
-    ESP_LOGI(kTag, "Weather refresh: valid=%d, code=%d", data.weather_valid ? 1 : 0,
-             data.weather_valid ? data.weather_code : -1);
-    if (callback) callback(FetchRegion::kWeather, context);
-    if (request_json("Market", MARKET_API_URL, "", response) &&
-        panel::parse_market_api_json(response.data, data)) {
-        changed = true;
-    } else {
-        data.gold_valid = false;
-        for (int i = 0; i < 3; ++i) data.indices_valid[i] = false;
-        changed = true;
-    }
-    if (callback) callback(FetchRegion::kMarket, context);
-    if (request_json("Breadth", MARKET_BREADTH_API_URL, "", response) &&
-        panel::parse_breadth_api_json(response.data, data)) {
-        changed = true;
-    } else {
-        data.breadth_valid = false;
-        changed = true;
-    }
-    if (callback) callback(FetchRegion::kBreadth, context);
+    queue_result(args->queue, FetchRegion::kWeather, json, json != nullptr);
+    vTaskDelete(nullptr);
+}
 
-    const char *kimi_keys[] = {KIMI_API_KEY_01, KIMI_API_KEY_02};
-    for (int i = 0; i < 2; ++i) {
-        data.kimi[i].interval.valid = false;
-        data.kimi[i].weekly.valid = false;
-        if (std::strlen(kimi_keys[i]) > 0) {
-            const char *label = i == 0 ? "Kimi 01" : "Kimi 02";
-            if (request_json(label, KIMI_USAGE_API_URL, kimi_keys[i], response)) {
-                const bool parsed = panel::parse_kimi_api_json(response.data, std::time(nullptr), i, data);
-                changed = parsed || changed;
-                ESP_LOGI(kTag, "%s quota: Slide(valid=%d,remaining=%d,reset=%lus), Week(valid=%d,remaining=%d)",
-                         label, data.kimi[i].interval.valid ? 1 : 0, data.kimi[i].interval.percent,
-                         static_cast<unsigned long>(data.kimi[i].interval.reset_seconds),
-                         data.kimi[i].weekly.valid ? 1 : 0, data.kimi[i].weekly.percent);
+void sntp_task(void *parameter) {
+    QueueHandle_t queue = static_cast<QueueHandle_t>(parameter);
+    const bool ok = sync_time(15000);
+    queue_result(queue, FetchRegion::kTime, nullptr, ok);
+    vTaskDelete(nullptr);
+}
+
+void start_http_task(HttpTaskArgs &args) {
+    if (xTaskCreate(http_task, args.label, 8192, &args, 1, nullptr) != pdPASS) {
+        ESP_LOGW(kTag, "%s task creation failed", args.label);
+        queue_result(args.queue, args.region, nullptr, false);
+    }
+}
+
+bool apply_result(panel::PanelData &data, FetchMessage &message,
+                  FetchCallback callback, void *context) {
+    bool changed = false;
+    switch (message.region) {
+        case FetchRegion::kWeather:
+            if (message.ok) changed = panel::parse_weather_api_json(message.json, data);
+            ESP_LOGI(kTag, "Weather refresh: valid=%d, code=%d", data.weather_valid ? 1 : 0,
+                     data.weather_valid ? data.weather_code : -1);
+            break;
+        case FetchRegion::kMarket:
+            if (message.ok) changed = panel::parse_market_api_json(message.json, data);
+            break;
+        case FetchRegion::kBreadth:
+            if (message.ok) changed = panel::parse_breadth_api_json(message.json, data);
+            break;
+        case FetchRegion::kKimi01:
+        case FetchRegion::kKimi02: {
+            const int account = message.region == FetchRegion::kKimi01 ? 0 : 1;
+            if (message.ok) changed = panel::parse_kimi_api_json(message.json, std::time(nullptr), account, data);
+            ESP_LOGI(kTag, "Kimi %02d quota: Slide(valid=%d,remaining=%d,reset=%lus), Week(valid=%d,remaining=%d)",
+                     account + 1, data.kimi[account].interval.valid ? 1 : 0,
+                     data.kimi[account].interval.percent,
+                     static_cast<unsigned long>(data.kimi[account].interval.reset_seconds),
+                     data.kimi[account].weekly.valid ? 1 : 0, data.kimi[account].weekly.percent);
+            break;
+        }
+        case FetchRegion::kAll:
+            if (message.ok) changed = panel::parse_panel_json(message.json, data);
+            break;
+        case FetchRegion::kTime:
+            break;
+    }
+    std::free(message.json);
+    message.json = nullptr;
+    if (callback) callback(message.region, context);
+    return changed;
+}
+}  // namespace
+
+bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *context,
+                      bool force_location, bool weather_only) {
+    if (!wifi_connected()) {
+        if (weather_only) data.weather_valid = false;
+        else panel::clear_network_data(data);
+        return false;
+    }
+
+    QueueHandle_t queue = xQueueCreate(10, sizeof(FetchMessage));
+    if (!queue) return false;
+    int pending_messages = 0;
+    bool changed = false;
+    data.weather_valid = false;
+
+    WeatherTaskArgs weather_args = {queue, force_location};
+    if (xTaskCreate(weather_task, "Weather", 8192, &weather_args, 1, nullptr) == pdPASS) {
+        ++pending_messages;
+    } else {
+        queue_result(queue, FetchRegion::kWeather, nullptr, false);
+        ++pending_messages;
+    }
+
+    HttpTaskArgs market_args = {queue, "Market", MARKET_API_URL, "", FetchRegion::kMarket};
+    HttpTaskArgs breadth_args = {queue, "Breadth", MARKET_BREADTH_API_URL, "", FetchRegion::kBreadth};
+    HttpTaskArgs kimi_args[2] = {
+        {queue, "Kimi 01", KIMI_USAGE_API_URL, KIMI_API_KEY_01, FetchRegion::kKimi01},
+        {queue, "Kimi 02", KIMI_USAGE_API_URL, KIMI_API_KEY_02, FetchRegion::kKimi02},
+    };
+    HttpTaskArgs panel_args = {queue, "Panel", PANEL_DATA_URL, PANEL_DATA_TOKEN, FetchRegion::kAll};
+    bool sntp_pending = false;
+    if (!weather_only) {
+        data.gold_valid = false;
+        data.breadth_valid = false;
+        for (int i = 0; i < 3; ++i) data.indices_valid[i] = false;
+        for (int i = 0; i < 2; ++i) {
+            data.kimi[i].interval.valid = false;
+            data.kimi[i].weekly.valid = false;
+        }
+
+        start_http_task(market_args);
+        start_http_task(breadth_args);
+        pending_messages += 2;
+        const char *kimi_keys[] = {KIMI_API_KEY_01, KIMI_API_KEY_02};
+        for (int i = 0; i < 2; ++i) {
+            if (std::strlen(kimi_keys[i]) > 0) {
+                start_http_task(kimi_args[i]);
+                ++pending_messages;
+            } else if (callback) {
+                callback(i == 0 ? FetchRegion::kKimi01 : FetchRegion::kKimi02, context);
             }
         }
-        if (callback) callback(i == 0 ? FetchRegion::kKimi01 : FetchRegion::kKimi02, context);
+        if (std::strlen(PANEL_DATA_URL) > 0) {
+            start_http_task(panel_args);
+            ++pending_messages;
+        }
+        if (refresh_due(last_sntp_us, esp_timer_get_time(), kSntpIntervalUs)) {
+            sntp_pending = true;
+            if (xTaskCreate(sntp_task, "SNTP", 4096, queue, 1, nullptr) != pdPASS)
+                queue_result(queue, FetchRegion::kTime, nullptr, false);
+            ++pending_messages;
+        }
     }
 
-    // Keep support for an optional previously configured aggregate endpoint.
-    if (std::strlen(PANEL_DATA_URL) > 0) {
-        if (request_json("Panel", PANEL_DATA_URL, PANEL_DATA_TOKEN, response))
-            changed = panel::parse_panel_json(response.data, data) || changed;
-        if (callback) callback(FetchRegion::kAll, context);
-    }
+    FetchMessage pending_kimi[2] = {};
+    bool pending_kimi_valid[2] = {false, false};
+    FetchMessage pending_panel = {};
+    bool has_pending_panel = false;
+    auto process_pending_kimi = [&]() {
+        for (int i = 0; i < 2; ++i) {
+            if (pending_kimi_valid[i]) {
+                changed = apply_result(data, pending_kimi[i], callback, context) || changed;
+                pending_kimi_valid[i] = false;
+            }
+        }
+    };
 
-    std::free(response.data);
+    while (pending_messages > 0) {
+        FetchMessage message = {};
+        xQueueReceive(queue, &message, portMAX_DELAY);
+        --pending_messages;
+        if (message.region == FetchRegion::kTime) {
+            sntp_pending = false;
+            if (message.ok) {
+                last_sntp_us = esp_timer_get_time();
+                ESP_LOGI(kTag, "SNTP synchronized; next automatic refresh after 30 minutes");
+                if (callback) callback(FetchRegion::kTime, context);
+            } else {
+                ESP_LOGW(kTag, "SNTP synchronization failed; retrying at the next network cycle");
+            }
+            process_pending_kimi();
+        } else if ((message.region == FetchRegion::kKimi01 || message.region == FetchRegion::kKimi02) &&
+                   sntp_pending) {
+            const int account = message.region == FetchRegion::kKimi01 ? 0 : 1;
+            pending_kimi[account] = message;
+            pending_kimi_valid[account] = true;
+        } else if (message.region == FetchRegion::kAll) {
+            pending_panel = message;
+            has_pending_panel = true;
+        } else {
+            changed = apply_result(data, message, callback, context) || changed;
+        }
+    }
+    process_pending_kimi();
+    if (has_pending_panel) changed = apply_result(data, pending_panel, callback, context) || changed;
+    vQueueDelete(queue);
     return changed;
 }
 
