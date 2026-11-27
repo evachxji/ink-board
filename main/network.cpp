@@ -160,7 +160,7 @@ bool request_json(const char *label, const char *url, const char *key, ResponseB
     return ok;
 }
 
-bool fetch_panel_data(panel::PanelData &data) {
+bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *context) {
     if (!wifi_connected()) {
         panel::clear_network_data(data);
         return false;
@@ -187,6 +187,9 @@ bool fetch_panel_data(panel::PanelData &data) {
             changed = panel::parse_weather_api_json(response.data, data) || changed;
     }
     if (!data.weather_valid) changed = true;
+    ESP_LOGI(kTag, "Weather refresh: valid=%d, code=%d", data.weather_valid ? 1 : 0,
+             data.weather_valid ? data.weather_code : -1);
+    if (callback) callback(FetchRegion::kWeather, context);
     if (request_json("Market", MARKET_API_URL, "", response) &&
         panel::parse_market_api_json(response.data, data)) {
         changed = true;
@@ -195,6 +198,7 @@ bool fetch_panel_data(panel::PanelData &data) {
         for (int i = 0; i < 3; ++i) data.indices_valid[i] = false;
         changed = true;
     }
+    if (callback) callback(FetchRegion::kMarket, context);
     if (request_json("Breadth", MARKET_BREADTH_API_URL, "", response) &&
         panel::parse_breadth_api_json(response.data, data)) {
         changed = true;
@@ -202,21 +206,26 @@ bool fetch_panel_data(panel::PanelData &data) {
         data.breadth_valid = false;
         changed = true;
     }
+    if (callback) callback(FetchRegion::kBreadth, context);
 
     const char *kimi_keys[] = {KIMI_API_KEY_01, KIMI_API_KEY_02};
     for (int i = 0; i < 2; ++i) {
         data.kimi[i].interval.valid = false;
         data.kimi[i].weekly.valid = false;
-        if (std::strlen(kimi_keys[i]) == 0) continue;
-        const char *label = i == 0 ? "Kimi 01" : "Kimi 02";
-        if (request_json(label, KIMI_USAGE_API_URL, kimi_keys[i], response))
-            changed = panel::parse_kimi_api_json(response.data, std::time(nullptr), i, data) || changed;
+        if (std::strlen(kimi_keys[i]) > 0) {
+            const char *label = i == 0 ? "Kimi 01" : "Kimi 02";
+            if (request_json(label, KIMI_USAGE_API_URL, kimi_keys[i], response))
+                changed = panel::parse_kimi_api_json(response.data, std::time(nullptr), i, data) || changed;
+        }
+        if (callback) callback(i == 0 ? FetchRegion::kKimi01 : FetchRegion::kKimi02, context);
     }
 
     // Keep support for an optional previously configured aggregate endpoint.
-    if (std::strlen(PANEL_DATA_URL) > 0 &&
-        request_json("Panel", PANEL_DATA_URL, PANEL_DATA_TOKEN, response))
-        changed = panel::parse_panel_json(response.data, data) || changed;
+    if (std::strlen(PANEL_DATA_URL) > 0) {
+        if (request_json("Panel", PANEL_DATA_URL, PANEL_DATA_TOKEN, response))
+            changed = panel::parse_panel_json(response.data, data) || changed;
+        if (callback) callback(FetchRegion::kAll, context);
+    }
 
     std::free(response.data);
     return changed;

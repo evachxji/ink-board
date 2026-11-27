@@ -3,6 +3,7 @@
 #include <freertos/FreeRTOS.h>
 #include <esp_log.h>
 #include "display_bsp.h"
+#include "display_region.h"
 
 DisplayPort::DisplayPort(int mosi, int scl, int dc, int cs, int rst, int width, int height, spi_host_device_t spihost) : 
 mosi_(mosi), 
@@ -188,17 +189,34 @@ void DisplayPort::RLCD_ColorClear(uint8_t color) {
 }
 
 void DisplayPort::RLCD_Display() {
-    RLCD_SendCommand(0x2A);     // Column Address Set
-  	RLCD_SendData(0x12);
-  	RLCD_SendData(0x2A);
+    RLCD_DisplayRegion(0, 0, width_ - 1, height_ - 1);
+}
 
-  	RLCD_SendCommand(0x2B);     // Page Address Set
-  	RLCD_SendData(0x00);
-  	RLCD_SendData(0xC7);
+bool DisplayPort::RLCD_DisplayRegion(int x0, int y0, int x1, int y1) {
+    DisplayWindow window = {};
+    if (width_ != 400 || height_ != 300 || !make_landscape_window({x0, y0, x1, y1}, window)) {
+        ESP_LOGE(TAG, "Invalid landscape display region: (%d,%d)-(%d,%d)", x0, y0, x1, y1);
+        return false;
+    }
 
-  	RLCD_SendCommand(0x2c);     // Page Address Set
+    RLCD_SendCommand(0x2A);
+    RLCD_SendData(window.column_start);
+    RLCD_SendData(window.column_end);
+    RLCD_SendCommand(0x2B);
+    RLCD_SendData(window.row_start);
+    RLCD_SendData(window.row_end);
+    RLCD_SendCommand(0x2C);
 
-	RLCD_Sendbuffera(DispBuffer,DisplayLen);
+    const int buffer_stride = height_ / 4;
+    if (window.row_start == 0 && window.row_end == width_ / 2 - 1 &&
+        window.block_start == 0 && window.block_count == buffer_stride) {
+        RLCD_Sendbuffera(DispBuffer, DisplayLen);
+    } else {
+        for (int row = window.row_start; row <= window.row_end; ++row)
+            RLCD_Sendbuffera(DispBuffer + row * buffer_stride + window.block_start,
+                             window.block_count);
+    }
+    return true;
 }
 
 void DisplayPort::RLCD_Reset(void) {

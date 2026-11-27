@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <sys/time.h>
@@ -28,7 +29,35 @@ Battery battery;
 bool sensor_have_reading = false;
 bool battery_have_reading = false;
 
-void flush_display() {
+const uint32_t kRegionStatus = 1U << 0;
+const uint32_t kRegionWeather = 1U << 1;
+const uint32_t kRegionGold = 1U << 2;
+const uint32_t kRegionKimi01 = 1U << 3;
+const uint32_t kRegionKimi02 = 1U << 4;
+const uint32_t kRegionIndices = 1U << 5;
+const uint32_t kRegionBreadth = 1U << 6;
+const uint32_t kRegionNetwork = kRegionWeather | kRegionGold | kRegionKimi01 |
+                                kRegionKimi02 | kRegionIndices | kRegionBreadth;
+const uint32_t kRegionMinute = kRegionStatus | kRegionWeather |
+                               kRegionKimi01 | kRegionKimi02;
+
+struct DashboardRegion {
+    uint32_t mask;
+    const char *name;
+    int x0, y0, x1, y1;
+};
+
+const DashboardRegion kDashboardRegions[] = {
+    {kRegionStatus, "status", 0, 0, 399, 35},
+    {kRegionWeather, "weather/sensor", 8, 42, 145, 109},
+    {kRegionGold, "gold", 150, 42, 246, 109},
+    {kRegionKimi01, "Kimi 01", 256, 36, 399, 164},
+    {kRegionKimi02, "Kimi 02", 256, 165, 399, 299},
+    {kRegionIndices, "indices", 8, 120, 246, 210},
+    {kRegionBreadth, "breadth", 8, 212, 246, 299},
+};
+
+void paint_display_buffer() {
     panel::render_dashboard(canvas, data);
     display->RLCD_ColorClear(ColorWhite);
     for (int y = 0; y < panel::Canvas::kHeight; ++y) {
@@ -36,9 +65,35 @@ void flush_display() {
             display->RLCD_SetPixel(x, y, canvas.pixel(x, y) ? ColorBlack : ColorWhite);
         }
     }
+}
+
+void flush_display() {
+    paint_display_buffer();
     display->RLCD_Display();
     ESP_LOGI(kTag, "Dashboard rendered (%u black pixels)",
              static_cast<unsigned>(canvas.black_count()));
+}
+
+void flush_display_regions(uint32_t mask) {
+    if (!mask) return;
+    paint_display_buffer();
+    for (const auto &region : kDashboardRegions) {
+        if ((mask & region.mask) &&
+            display->RLCD_DisplayRegion(region.x0, region.y0, region.x1, region.y1))
+            ESP_LOGI(kTag, "Dashboard region: %s", region.name);
+    }
+}
+
+void on_fetch_region(panel_network::FetchRegion region, void *) {
+    using panel_network::FetchRegion;
+    switch (region) {
+        case FetchRegion::kWeather: flush_display_regions(kRegionWeather); break;
+        case FetchRegion::kMarket: flush_display_regions(kRegionGold | kRegionIndices); break;
+        case FetchRegion::kBreadth: flush_display_regions(kRegionBreadth); break;
+        case FetchRegion::kKimi01: flush_display_regions(kRegionKimi01); break;
+        case FetchRegion::kKimi02: flush_display_regions(kRegionKimi02); break;
+        case FetchRegion::kAll: flush_display_regions(kRegionNetwork); break;
+    }
 }
 
 
@@ -127,7 +182,8 @@ extern "C" void app_main(void) {
         if (panel_network::wait_for_wifi(20000)) {
             data.wifi_strength = panel_network::signal_bars();
             if (panel_network::sync_time(15000)) update_clock_from_system();
-            if (panel_network::fetch_panel_data(data)) ESP_LOGI(kTag, "Remote panel data applied");
+            flush_display_regions(kRegionStatus);
+            if (panel_network::fetch_panel_data(data, on_fetch_region)) ESP_LOGI(kTag, "Remote panel data applied");
         } else {
             ESP_LOGW(kTag, "Wi-Fi connection timed out; keeping local panel data");
         }
@@ -137,23 +193,30 @@ extern "C" void app_main(void) {
     data.wifi_strength = panel_network::signal_bars();
     sample_sensor();
     sample_battery();
-    flush_display();
+    flush_display_regions(kRegionStatus | kRegionWeather);
 
     int64_t last_fetch = esp_timer_get_time() / 1000000;
+    bool wifi_was_connected = panel_network::wifi_connected();
     TickType_t last_wake = xTaskGetTickCount();
     for (;;) {
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(60000));
         panel::tick_panel(data, 60);
         update_clock_from_system();
+        const bool wifi_now_connected = panel_network::wifi_connected();
         data.wifi_strength = panel_network::signal_bars();
-        if (!panel_network::wifi_connected()) panel::clear_network_data(data);
+        if (!wifi_now_connected && wifi_was_connected) {
+            panel::clear_network_data(data);
+            flush_display_regions(kRegionNetwork);
+        }
+        wifi_was_connected = wifi_now_connected;
         const int64_t now = esp_timer_get_time() / 1000000;
         if (now - last_fetch >= 300) {
-            panel_network::fetch_panel_data(data);
+            panel_network::fetch_panel_data(data, on_fetch_region);
+            wifi_was_connected = panel_network::wifi_connected();
             last_fetch = now;
         }
         sample_sensor();
         sample_battery();
-        flush_display();
+        flush_display_regions(kRegionMinute);
     }
 }
