@@ -28,6 +28,7 @@ def main():
     run([CC, "-std=c99", "-Wall", "-Wextra", "-pedantic", "-Ithird_party/cjson",
          "-c", "third_party/cjson/cJSON.c", "-o", cjson_obj])
     cpp_test("host_panel_utils_test", [])
+    cpp_test("host_display_region_test", [], ["-Icomponents/port_bsp"])
     cpp_test("host_shtc3_utils_test", [])
     cpp_test("host_panel_data_test", ["main/panel_data.cpp"])
     cpp_test("host_dashboard_test", ["main/panel_data.cpp", "main/canvas.cpp", "main/dashboard.cpp", "main/provider_json.cpp", cjson_obj], ["-Ithird_party/cjson"])
