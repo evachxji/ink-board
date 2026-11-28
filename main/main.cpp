@@ -241,9 +241,9 @@ extern "C" void app_main(void) {
     for (;;) {
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(25));
         if (consume_key_event()) {
-            ESP_LOGI(kTag, "KEY pressed: refreshing IP location and weather");
+            ESP_LOGI(kTag, "KEY pressed: refreshing all network services");
             if (panel_network::wifi_connected()) {
-                panel_network::fetch_panel_data(data, on_fetch_region, nullptr, true, true);
+                panel_network::fetch_panel_data(data, on_fetch_region, nullptr, true, false);
                 wifi_was_connected = panel_network::wifi_connected();
             } else {
                 data.weather_valid = false;

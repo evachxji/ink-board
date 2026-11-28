@@ -16,7 +16,7 @@
 
 ### 1. 天气（只取天气状况，不取温湿度）
 
-开机和按下 KEY 时请求 `https://ipwho.is/`，读取 `latitude` 和 `longitude`；正常运行每 24 小时更新一次定位，天气每 5 分钟使用缓存坐标生成以下请求（不再固定鹿城区）：
+开机和短按 KEY 时请求 `https://ipwho.is/`，读取 `latitude` 和 `longitude`；正常运行每 24 小时更新一次定位，天气每 5 分钟使用缓存坐标生成以下请求（不再固定鹿城区）：
 
 ```text
 https://api.open-meteo.com/v1/forecast?latitude={IP定位纬度}&longitude={IP定位经度}&current=weather_code&timezone=auto

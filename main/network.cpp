@@ -375,7 +375,7 @@ bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *cont
             start_http_task(panel_args);
             ++pending_messages;
         }
-        if (refresh_due(last_sntp_us, esp_timer_get_time(), kSntpIntervalUs)) {
+        if (force_location || refresh_due(last_sntp_us, esp_timer_get_time(), kSntpIntervalUs)) {
             sntp_pending = true;
             if (xTaskCreate(sntp_task, "SNTP", 4096, queue, 1, nullptr) != pdPASS)
                 queue_result(queue, FetchRegion::kTime, nullptr, false);
