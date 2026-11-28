@@ -12,3 +12,8 @@ tests/*.png
 __pycache__/
 *.pyc
 docs/latest-serial.log
+
+components/xiaozhi/qq_music_cookie.h
+docs/key-serial.log
+docs/latest-serial-second-boot.log
+docs/periodic-serial.log

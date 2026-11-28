@@ -31,15 +31,18 @@ bool Shtc3::read_id(uint16_t &id) {
     return true;
 }
 
-bool Shtc3::init() {
-    i2c_master_bus_config_t bus_config = {};
-    bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
-    bus_config.i2c_port = I2C_NUM_0;
-    bus_config.scl_io_num = GPIO_NUM_14;
-    bus_config.sda_io_num = GPIO_NUM_13;
-    bus_config.glitch_ignore_cnt = 7;
-    bus_config.flags.enable_internal_pullup = true;
-    if (i2c_new_master_bus(&bus_config, &bus_) != ESP_OK) return false;
+bool Shtc3::init(i2c_master_bus_handle_t shared_bus) {
+    bus_ = shared_bus;
+    if (!bus_) {
+        i2c_master_bus_config_t bus_config = {};
+        bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
+        bus_config.i2c_port = I2C_NUM_0;
+        bus_config.scl_io_num = GPIO_NUM_14;
+        bus_config.sda_io_num = GPIO_NUM_13;
+        bus_config.glitch_ignore_cnt = 7;
+        bus_config.flags.enable_internal_pullup = true;
+        if (i2c_new_master_bus(&bus_config, &bus_) != ESP_OK) return false;
+    }
 
     i2c_device_config_t device_config = {};
     device_config.dev_addr_length = I2C_ADDR_BIT_LEN_7;

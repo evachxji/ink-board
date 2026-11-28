@@ -2,7 +2,7 @@
 
 ## 项目目标
 
-ESP32-S3-RLCD-4.2 的 400×300、1-bit 数据面板。固件直接绘制 framebuffer，显示本地温湿度、公网 IP 所在地天气、金价、A 股指数、涨跌家数及两个 Kimi Code 账号的编程额度。
+ESP32-S3-RLCD-4.2 的 400×300、1-bit 数据面板。固件直接绘制 framebuffer，显示本地温湿度、公网 IP 所在地天气、金价、A 股指数、涨跌家数、两个 Kimi Code 账号的编程额度及小智 AI 对话。
 
 ## 开发原则
 
@@ -14,21 +14,27 @@ ESP32-S3-RLCD-4.2 的 400×300、1-bit 数据面板。固件直接绘制 framebu
 ## Flash 分区
 
 - `partitions.csv` 定义单一 `factory` 应用分区：起始地址 `0x10000`，大小 8 MiB；设备为 16 MiB Flash，不使用 OTA 双分区。
-- 修改分区表后必须同时构建并烧录分区表、bootloader 和应用，不能只烧录应用。
+- `assets` 分区起始地址 `0x810000`，大小 6 MiB，保存小智唤醒词模型和资源。
+- 修改分区表后必须同时构建并烧录分区表、bootloader、应用和 assets，不能只烧录应用。
 - `build_flash.cmd` 已将 `partitions.csv` 纳入固件指纹检查。
 
 ## 私密配置
 
-- `config.h`：本地私密配置，包含 Wi-Fi、API 地址和两个 Kimi Code Key，已加入 `.gitignore`。
+- `config.h`：本地私密配置，包含 API 地址和两个 Kimi Code Key，已加入 `.gitignore`；Wi-Fi 凭据由热点配网写入 NVS，不再写死在该文件。
 - `config_sample.h`、`config.example.h`：可分享且允许提交 Git 的空白模板，不得写入真实凭据。
 - `panel_config.h`：可选的旧聚合接口配置，同样不得提交真实 token。
+- `components/xiaozhi/qq_music_cookie.h`：小智 QQ 音乐会员 Cookie，由 `tools/set_cookie.py` 生成，已加入 `.gitignore`，不得提交；用法见 `docs/qq-music.md`。
 - 不读取、打印、复制到聊天或提交真实 Wi-Fi 密码、Kimi Key、token。测试只使用空白或虚构凭据。
 - 不要在串口日志中输出 `Authorization` 请求头、配置文件内容或密钥长度以外的敏感信息。
 
 ## 目录与关键实现
 
 - `main/dashboard.cpp`：屏幕布局；视觉修改后必须重新生成并目检主机预览。
-- `main/network.cpp`：Wi-Fi、SNTP 和各数据源并行请求；天气/行情/Kimi 每 5 分钟，SNTP 每 30 分钟，IP 定位每 24 小时；短按 KEY 强制全部网络服务并额外执行 SNTP。任务并行调度，最多 3 条并发 TLS，响应缓冲区使用 PSRAM。
+- `main/network.cpp`：通过小智 `WifiManager` 统一联网；天气/行情/Kimi 每 5 分钟，SNTP 每 30 分钟，IP 定位每 24 小时；短按 KEY 强制全部网络服务并额外执行 SNTP。天气常驻任务使用 PSRAM 栈，内存允许时与其他接口双路并行，JSON 统一由面板任务写回；内部 RAM 低于 24 KiB、AFE 未就绪或对话处理运行时退为串行。响应缓冲区使用 PSRAM。
+- `main/xiaozhi_board.*`：已验证的 ES8311/ES7210 引脚、共享 I2C 和 GPIO0 BOOT 行为；BOOT 在启动阶段进入配网，对话中开始/结束会话并打断 AI 说话。
+- `main/xiaozhi_display.*`、`main/xiaozhi_ui.h`：把小智 STT/TTS 和状态映射到底部对话栏；空闲时无图标且无对话栏。
+- `main/memo.*`：待办校验、最多 10 条、JSON 持久化格式；`self.memo.add/list/done/clear` 与参考项目兼容。
+- `components/xiaozhi/`：从本机已验证项目移植的小智核心和 MIT 许可证，不包含其天气、音乐或备忘录 UI。
 - `main/provider_json.cpp`：IP 定位、天气、行情、涨跌家数和 Kimi Code 响应解析。
 - `main/panel_data.*`：面板数据结构和本地数据衰减。
 - `main/fonts.h`：生成文件，不手工编辑；由 `tools/generate_fonts.py` 生成。
@@ -44,6 +50,8 @@ ESP32-S3-RLCD-4.2 的 400×300、1-bit 数据面板。固件直接绘制 framebu
 - Kimi 只使用 `https://api.kimi.com/coding/v1/usages` 编程额度接口，不换用开放平台余额接口。
 - Kimi 面板显示剩余百分比：`100 - used / limit * 100`；空 Key 跳过对应账号；未联网或请求失败时网络数据显示 `...`，不保留测试值或旧数据。
 - 新账号不一定存在 Week 窗口，映射以官方 CLI 的 `usage / limits / detail / window / resetTime` 结构为准。
+- 小智用户话术取 `stt.text`，AI 回复取 `tts.sentence_start.text`；16px 中文字库覆盖 GB2312 与全角标点，长文本不得画出底部边框。
+- 右栏默认显示两个 Kimi 账号；GPIO18 KEY 保留全量刷新并切换 Kimi/全部待办。AI 操作待办后自动显示待办页，后台 Kimi 刷新不得抢回页面。
 
 ## 常用命令
 
@@ -63,7 +71,7 @@ idf.py -p COM4 flash monitor
 
 ## 验证要求
 
-- 完成前运行 `python tests/run_host_tests.py` 和 `idf.py build`，如实记录结果。
+- 完成前运行 `python tests/run_host_tests.py` 和 `idf.py build`，重新生成并目检普通面板、对话栏及待办预览，如实记录结果。
 - 默认使用检测到的 ESP32 串口烧录，烧录后检查启动日志及各段 `Hash of data verified`。
 - PC 接口实测、主机测试、构建、烧录、实机联网和真实 RLCD 目检是不同验证层级，不得相互替代。
 - Kimi 真 Key 的线上字段、Wi-Fi 实板请求和真实屏幕效果，在未实际验证时明确写“未验证”。

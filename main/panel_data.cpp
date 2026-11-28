@@ -50,4 +50,20 @@ void set_panel_clock(PanelData &data, const std::tm &now) {
     data.weekday = now.tm_wday;
 }
 
+void set_chat_message(PanelData &data, ChatRole role, const char *content) {
+    if (!content || !content[0]) return;
+    char *target = role == ChatRole::kUser ? data.chat.user : data.chat.assistant;
+    std::strncpy(target, content, sizeof(data.chat.user) - 1);
+    target[sizeof(data.chat.user) - 1] = '\0';
+    data.chat.visible = true;
+}
+
+void clear_chat_messages(PanelData &data) {
+    data.chat = {};
+}
+
+void toggle_right_mode(PanelData &data) {
+    data.right_mode = data.right_mode == RightMode::kKimi ? RightMode::kMemo : RightMode::kKimi;
+}
+
 }  // namespace panel

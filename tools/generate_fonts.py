@@ -10,7 +10,7 @@ CN_SIZES = (9, 10, 12, 13, 14, 15, 16, 18, 20, 27)
 NUM_SIZES = (10, 13, 15, 18, 19, 20, 24, 27, 30, 31)
 CN_EXTRA = (
     "星期账号年月日一二三四五六天涨平跌晴雨表实时金价元克上证券股沪深创业板"
-    "↑↓¥°"
+    "↑↓¥°·"
 )
 
 
@@ -151,11 +151,22 @@ def main():
     glyph_tables = []
     font_entries = []
     ascii_chars = [chr(i) for i in range(32, 127)]
+    gb2312_chars = []
+    for high in range(0xa1, 0xf8):
+        for low in range(0xa1, 0xff):
+            try:
+                gb2312_chars.append(bytes((high, low)).decode("gb2312"))
+            except UnicodeDecodeError:
+                pass
 
     for numeric, sizes, path in ((False, CN_SIZES, args.cn_font),
                                  (True, NUM_SIZES, args.num_font)):
-        chars = list(dict.fromkeys(ascii_chars + (list(CN_EXTRA) if not numeric else list("↑↓¥°"))))
+        chars = ascii_chars + (list(CN_EXTRA) if not numeric else list("↑↓¥°"))
         for size in sizes:
+            if not numeric and size == 16:
+                chars = sorted(set(chars + gb2312_chars), key=ord)
+            else:
+                chars = sorted(set(chars), key=ord)
             font = ImageFont.truetype(path, size)
             table_name = f"kGlyphs_{'num' if numeric else 'cn'}_{size}"
             rows = []
@@ -184,7 +195,7 @@ def main():
             )
 
     status_rows = []
-    for ch, advance, x0, y0, width, height, packed in STATUS_NUM_16:
+    for ch, advance, x0, y0, width, height, packed in sorted(STATUS_NUM_16, key=lambda row: ord(row[0])):
         offset = len(bitmap)
         bitmap.extend(packed)
         status_rows.append(
@@ -238,10 +249,14 @@ inline const BitmapFont *find_font(int size, bool numeric) {{
 
 inline const Glyph *find_glyph(const BitmapFont *font, uint32_t codepoint) {{
     if (!font) return nullptr;
-    for (uint16_t i = 0; i < font->glyph_count; ++i) {{
-        if (font->glyphs[i].codepoint == codepoint) return &font->glyphs[i];
+    uint16_t left = 0, right = font->glyph_count;
+    while (left < right) {{
+        const uint16_t middle = left + (right - left) / 2;
+        if (font->glyphs[middle].codepoint < codepoint) left = middle + 1;
+        else right = middle;
     }}
-    return nullptr;
+    return left < font->glyph_count && font->glyphs[left].codepoint == codepoint
+               ? &font->glyphs[left] : nullptr;
 }}
 
 static const int kWeatherWidth = {weather.width};

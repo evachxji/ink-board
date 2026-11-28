@@ -1,9 +1,6 @@
 #pragma once
 
 // Local configuration. This file is git-ignored; do not share real credentials.
-#define WIFI_SSID ""
-#define WIFI_PASSWORD ""
-
 #define IP_LOCATION_API_URL "https://ipwho.is/"
 #define WEATHER_API_URL "https://api.open-meteo.com/v1/forecast"
 #define MARKET_API_URL "https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006,118.AU9999&fields=f2,f3,f12,f14&fltt=2"

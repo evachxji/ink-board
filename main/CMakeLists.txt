@@ -5,10 +5,13 @@ idf_component_register(
         "canvas.cpp"
         "dashboard.cpp"
         "panel_data.cpp"
+        "memo.cpp"
         "panel_json.cpp"
         "provider_json.cpp"
         "network.cpp"
         "shtc3.cpp"
+        "xiaozhi_board.cpp"
+        "xiaozhi_display.cpp"
     INCLUDE_DIRS "." ".."
     PRIV_REQUIRES
         port_bsp
@@ -23,4 +26,6 @@ idf_component_register(
         esp_timer
         esp_driver_i2c
         esp_adc
+        xiaozhi
+        78__esp-wifi-connect
 )

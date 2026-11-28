@@ -4,7 +4,7 @@
 
 class Shtc3 {
 public:
-    bool init();
+    bool init(i2c_master_bus_handle_t shared_bus = nullptr);
     bool read(float &temperature, float &humidity);
 
 private:

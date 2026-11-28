@@ -5,7 +5,7 @@ namespace panel_network {
 enum class FetchRegion { kWeather, kMarket, kBreadth, kKimi01, kKimi02, kAll, kTime };
 using FetchCallback = void (*)(FetchRegion region, void *context);
 bool wifi_configured();
-void start_wifi();
+void start_weather_worker();
 bool wait_for_wifi(uint32_t timeout_ms);
 bool wifi_connected();
 int signal_bars();

@@ -1,0 +1,18 @@
+dependencies:
+  78/esp-wifi-connect: ==3.0.2
+  78/xiaozhi-fonts: ==1.6.0
+  78/esp-ml307: ==3.6.5
+  espressif/esp_audio_effects: ==1.2.1
+  espressif/esp_audio_codec: ==2.4.1
+  espressif/esp_codec_dev: ==1.5.4
+  espressif/esp-sr: ==2.3.1
+  espressif/esp_image_effects: ==1.2.0
+  espressif/led_strip: ==3.0.3
+  espressif/button: ==4.1.7
+  espressif/esp_lvgl_port: ==2.7.2
+  espressif/esp_mmap_assets: ==1.4.0
+  espressif/esp_new_jpeg: ==0.6.1
+  espressif2022/esp_emote_expression: ==0.1.0~3
+  espressif2022/image_player: ==1.1.1
+  lvgl/lvgl: ==9.4.0
+  idf: '>=5.5.2'

@@ -146,6 +146,28 @@ int Canvas::draw_text(int x, int y, const char *text, int size, FontKind kind,
     return width;
 }
 
+int Canvas::draw_text_clipped(int x, int y, int max_width, const char *text, int size,
+                              FontKind kind, bool black) {
+    const BitmapFont *font = find_font(size, kind == FontKind::kNumeric);
+    if (!font || !text || max_width <= 0) return 0;
+    int pen_x = x;
+    const char *cursor = text;
+    while (*cursor) {
+        const uint32_t cp = next_utf8(cursor);
+        const Glyph *glyph = find_glyph(font, cp);
+        if (!glyph) glyph = find_glyph(font, '?');
+        if (!glyph) continue;
+        if (pen_x + glyph->advance > x + max_width) break;
+        if (glyph->width && glyph->height) {
+            draw_bitmap(pen_x + glyph->x_offset, y + glyph->y_offset,
+                        glyph->width, glyph->height, glyph->stride,
+                        kFontPixels + glyph->offset, black);
+        }
+        pen_x += glyph->advance;
+    }
+    return pen_x - x;
+}
+
 std::size_t Canvas::black_count() const {
     std::size_t count = 0;
     for (std::size_t i = 0; i < pixels_.size(); ++i) {

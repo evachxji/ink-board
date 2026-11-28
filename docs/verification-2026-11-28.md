@@ -50,3 +50,69 @@
 ## 尚未验证
 
 - 真实 RLCD 的肉眼效果未验证：仍需确认局部区域无错位、花屏、旧 `...` 残留或相邻模块被擦除。
+
+## 小智移植验证
+
+### 主机测试与预览
+
+- `python tests/run_host_tests.py`：8/8 通过。覆盖默认隐藏对话栏、STT/TTS 角色文本、清空恢复、长 UTF-8 文本裁切、GB2312 中文及全角标点、隐藏时整屏像素不变。
+- `tests/dashboard_host_preview.png` 与 `tests/dashboard_chat_host_preview.png` 均已重新生成并目检；对话栏位于 y=216..299，不显示小智图标。
+
+### 构建与烧录
+
+- ESP-IDF 5.5.6 全量构建通过。最终应用 `0x4e0bd0` 字节，8 MiB `factory` 分区剩余 `0x31f430`（39%）。
+- 分区为 8 MiB `factory` + 6 MiB `assets`；assets 仅包含唤醒词模型和索引，不包含未被使用的 LVGL 字体。
+- 最终 `idf.py -p COM4 flash` 的 bootloader、分区表、应用和 `0x810000 generated_assets.bin` 均为 `Hash of data verified`。
+
+### 实机问题与修复证据
+
+- 初次进入激活时，`Assets::Apply()` 为未使用的 LVGL 字体调用 `lv_malloc`，因未创建 LVGL Display 而触发 `LoadProhibited`。回溯定位到 `cbin_font_create` 后，从 assets 移除该字体；随后激活和 AFE 正常启动。
+- 多区域刷新互斥锁重复释放问题已在烧录前修正；后续同一回调刷新多个区域未出现互斥锁错误。
+- 硬件 AES 在 AFE/MQTT 常驻后间歇出现 DMA 内存分配失败。将面板 TLS 串行化仍不能消除后，改用 mbedTLS 软件 AES，取消该 DMA 分配路径。
+- 未使用的 LVGL 内置内存池由 64 KiB 调整为 8 KiB；对话 UI 继续使用现有 Canvas，未初始化 LVGL Display。
+
+### 最终实机结果
+
+- 最终无自检固件：ES8311/ES7210、SHTC3、assets、Wi-Fi、MQTT、AFE `wn9_nihaoxiaozhi_tts` 均启动成功，进入 `idle` 后无自动对话。
+- 同一轮最终启动中，SNTP、IP 定位、天气、行情、涨跌家数、Kimi 01、Kimi 02 全部成功；未出现 `esp-aes`、TLS、崩溃或看门狗错误。
+- 临时软件注入唤醒（最终已移除）实测：`idle -> connecting -> listening -> speaking -> listening`；收到 STT“你好小智”和多段 AI TTS 文本，底部 `chat` 区域同步刷新。
+- 软件 AES 版本的注入唤醒复测中，小智 MQTT、TTS 与原面板全部网络数据源同时成功。
+
+### 小智尚未验证
+
+- 首次无凭据热点、captive portal 网页提交及掉线后重新进入热点：未验证。本轮使用板子 NVS 中已有 Wi-Fi 凭据，没有清除用户配置。
+- 真实麦克风说出唤醒词、真实语音 STT 和扬声器主观听感：未验证；本轮是软件注入唤醒，已验证协议与 TTS 字幕链路。
+- GPIO0 实体 BOOT 打断 AI 说话/结束聆听，以及 GPIO18 KEY 在小智运行后的刷新：未验证；按键行为来自已核对的参考源码。
+- 真实 RLCD 的普通面板与对话栏肉眼效果、长时间对话/周期刷新稳定性：未验证。
+
+## 待办功能验证
+
+- 主机测试增至 9/9：覆盖空内容、非法时间、10 条上限、添加/删除/清空、JSON 往返、右栏模式切换、全部 10 行渲染和左半屏像素不变。
+- `tests/dashboard_memo_host_preview.png` 已生成并目检；无时间项 `·`、首条 `15:00` 和全部 10 条均正常，无 `?` 缺字。
+- `idf.py build` 通过，应用 `0x4e3bf0`，8 MiB 分区剩余 `0x31c410`（39%）；bootloader、分区表、应用和 assets 均校验通过。
+- 实机启动确认 `self.memo.add/list/done/clear` 四个工具注册成功，原小智、AFE 和全部面板数据源继续工作。
+- 临时 JSON-RPC 注入实测：`self.memo.add` 添加“买牛奶”后右栏立即局部刷新，`self.memo.list` 成功，`self.memo.done` 删除后再次刷新；随后恢复测试前 NVS，联调自检代码已移除。
+- 最终无自检固件再次启动成功，四个工具仍注册，没有自动添加待办。该轮出现一次 `EspSsl: SSL receive failed: -76`，随后行情及全部数据源成功，按瞬时网络错误记录，不掩盖。
+- 实体 GPIO18 的“切换 + 全量刷新”、通过自然语言语音让 AI 添加待办、掉电后的 NVS 持久化和真实 RLCD 待办页：未验证。
+
+
+## 小智运行后面板数据全为 `...` 的修复
+
+- 根因复现：小智常驻后按 KEY 全量刷新，约 20 KB 可用内部 RAM 无法再容纳 5 个 8 KB 临时网络任务栈；日志出现 Market、Breadth、Kimi 01、Kimi 02 的 `task creation failed`，对应有效标志随后被清零。
+- 修复：HTTPS 原本已经串行，现直接在现有面板任务中顺序请求，不再创建临时任务或队列；接口重试、SNTP、IP 定位、JSON 解析和局部刷屏逻辑保持不变。
+- 回归验证：`python tests/run_host_tests.py` 9/9 通过；`idf.py build` 通过，应用 `0x4e3820` 字节，8 MiB 分区剩余 39%；COM4 的 bootloader、分区表、应用和 assets 均为 `Hash of data verified`。
+- 修复版首轮：行情、涨跌家数、Kimi 01、Kimi 02、IP 定位、天气全部成功并局部刷屏，没有任务创建失败。
+- 对话后周期复测：真实语音对话结束后，下一轮 5 分钟自动刷新于 333.0～344.4 秒再次完成行情、涨跌家数、两个 Kimi 和天气请求；两个 Kimi 与天气均为 `valid=1`，各区域均执行局部刷屏。
+- 真实 RLCD 的肉眼恢复效果未验证。语音通道刚打开时仍记录到 3 条 `EspUdp Send failed: ret=-1, errno=12`，随后对话和面板刷新均完成；该语音启动瞬间告警不作为本轮数据修复的已通过项。
+
+
+## 受限双路并行与内存余量优化
+
+- 调度测试先行：内部 RAM 低于阈值、天气任务不可用时必须串行；达到阈值且任务可用时才允许并行。测试先因缺少策略函数失败，补实现后通过，完整主机测试 9/9。
+- 最终架构：最多两路面板 HTTPS。常驻天气任务复用 8 KiB PSRAM 栈，负责 IP 定位/天气；面板任务同时处理行情、涨跌家数、SNTP 和 Kimi。JSON 只由面板任务解析写回，避免并发覆盖。
+- 安全边界：内部 RAM 低于 24 KiB、AFE 未就绪或对话处理运行时自动串行；mbedTLS 使用动态收发缓冲且不保留对端证书，通用分配的 PSRAM 阈值从 2048 降为 1024 字节。
+- 初版双路并行虽能完成请求，但最低内部 RAM 曾降至 408 字节，未作为最终结果；调整分配策略后重新构建、烧录并完整复测。
+- 最终构建：应用 `0x4e4a70` 字节，8 MiB 分区剩余 39%；COM4 的 bootloader、分区表、应用和 assets 均为 `Hash of data verified`。
+- 最终首轮：双路并行约 18.4 秒完成全部数据刷新，最低内部 RAM 为 20,116 字节。
+- 最终稳定态周期：318.5～323.5 秒约 5 秒完成行情、涨跌家数、Kimi 01/02 和天气；两个 Kimi 与天气均 `valid=1`，各区域局部刷屏，最低内部 RAM 为 19,600 字节，无任务创建、TLS 或解析失败。
+- 最终版本的实体 KEY、真实语音对话及低内存串行降级的实机触发未验证；降级策略有主机边界测试。真实 RLCD 肉眼效果未验证。

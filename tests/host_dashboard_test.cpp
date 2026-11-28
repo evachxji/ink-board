@@ -166,6 +166,61 @@ int main() {
     for (int y = 263; y <= 275; ++y)
         for (int x = 97; x <= 245; ++x)
             assert(!canvas.pixel(x, y));  // No fabricated advancing bar while offline.
+
+    panel::Canvas idle_canvas = canvas;
+    assert(!demo.chat.visible);
+    const panel::BitmapFont *chat_font = panel::find_font(16, false);
+    assert(chat_font && panel::find_glyph(chat_font, 0x4f60));  // Arbitrary Chinese: 你
+    assert(panel::find_glyph(chat_font, 0x597d));                // 好
+    assert(panel::find_glyph(chat_font, 0xff0c));                // Full-width comma
+    assert(panel::find_glyph(chat_font, 0x3002));                // Chinese full stop
+    assert(panel::find_glyph(chat_font, 0x00b7));                // Memo bullet
+
+    panel::Canvas clipped;
+    clipped.draw_text_clipped(0, 0, 32, "你好世界", 16);
+    panel::Canvas two_glyphs;
+    two_glyphs.draw_text(0, 0, "你好", 16);
+    assert(clipped.data() == two_glyphs.data());
+
+    panel::set_chat_message(demo, panel::ChatRole::kUser, "你好，今天天气怎么样？");
+    panel::set_chat_message(demo, panel::ChatRole::kAssistant,
+                            "今天适合外出。这是一段用于验证超长中文回复不会画出对话栏边界的测试内容。");
+    assert(demo.chat.visible);
+    assert(std::strcmp(demo.chat.user, "你好，今天天气怎么样？") == 0);
+    panel::render_dashboard(canvas, demo);
+    for (int y = 0; y < 216; ++y)
+        for (int x = 0; x < 400; ++x)
+            assert(canvas.pixel(x, y) == idle_canvas.pixel(x, y));
+    for (int y = 216; y < 300; ++y) {
+        assert(canvas.pixel(0, y));
+        assert(canvas.pixel(399, y));
+    }
+    assert(canvas.save_pbm("tests/dashboard_chat_host.pbm"));
+
+    panel::clear_chat_messages(demo);
+    assert(!demo.chat.visible && !demo.chat.user[0] && !demo.chat.assistant[0]);
+    panel::render_dashboard(canvas, demo);
+    assert(canvas.data() == idle_canvas.data());
+
+    assert(demo.right_mode == panel::RightMode::kKimi);
+    for (int i = 0; i < memo::kMaxItems; ++i)
+        assert(demo.memos.add("事项" + std::to_string(i + 1), i == 0 ? "15:00" : "") == memo::MemoError::kNone);
+    panel::toggle_right_mode(demo);
+    assert(demo.right_mode == panel::RightMode::kMemo);
+    panel::render_dashboard(canvas, demo);
+    for (int y = 0; y < 300; ++y)
+        for (int x = 0; x < 254; ++x)
+            assert(canvas.pixel(x, y) == idle_canvas.pixel(x, y));
+    for (int i = 0; i < memo::kMaxItems; ++i) {
+        bool row_has_pixels = false;
+        for (int y = 70 + i * 22; y < 70 + i * 22 + 16 && !row_has_pixels; ++y)
+            for (int x = 264; x <= 392 && !row_has_pixels; ++x)
+                row_has_pixels = canvas.pixel(x, y);
+        assert(row_has_pixels);
+    }
+    assert(canvas.save_pbm("tests/dashboard_memo_host.pbm"));
+    panel::toggle_right_mode(demo);
+    assert(demo.right_mode == panel::RightMode::kKimi);
     assert(canvas.save_pbm("tests/dashboard_host.pbm"));
     std::printf("dashboard tests passed; black pixels=%u\n",
                 static_cast<unsigned>(canvas.black_count()));

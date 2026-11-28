@@ -82,6 +82,35 @@ void breadth_bar(Canvas &c, const PanelData &data) {
     c.draw_rect(x0, y0, x1, y1);
 }
 
+void chat_bar(Canvas &c, const PanelData &data) {
+    if (!data.chat.visible) return;
+    c.draw_rect(0, 216, 399, 299);
+    c.fill_rect(1, 217, 398, 82, false);
+    c.draw_line(1, 253, 398, 253);
+    text(c, 8, 225, "我", 16);
+    text(c, 8, 261, "小智", 16);
+    c.draw_text_clipped(42, 225, 350, data.chat.user, 16);
+    c.draw_text_clipped(42, 261, 350, data.chat.assistant, 16);
+}
+
+void memo_panel(Canvas &c, const PanelData &data) {
+    char count[12];
+    text(c, 264, 43, "待办", 16);
+    std::snprintf(count, sizeof(count), "%d", data.memos.count());
+    text(c, 392, 43, count, 16, true, TextAnchor::kRight);
+    c.draw_line(264, 61, 392, 61);
+    if (data.memos.count() == 0) {
+        text(c, 264, 80, "暂无待办", 16);
+        return;
+    }
+    for (int i = 0; i < data.memos.count(); ++i) {
+        const auto &entry = data.memos.at(i);
+        const std::string row = entry.time.empty() ? "· " + entry.content
+                                                   : entry.time + " " + entry.content;
+        c.draw_text_clipped(264, 70 + i * 22, 128, row.c_str(), 16);
+    }
+}
+
 
 }  // namespace
 
@@ -155,13 +184,17 @@ void render_dashboard(Canvas &c, const PanelData &data) {
         text(c, 196, 82, "...", 24, true, TextAnchor::kMiddle);
     }
 
-    text(c, 264, 43, "KIMI 01", 15, true);
-    quota(c, 69, "Slide", data.kimi[0].interval, false);
-    quota(c, 119, "Week", data.kimi[0].weekly, true);
-    c.draw_line(264, 165, 392, 165);
-    text(c, 264, 174, "KIMI 02", 15, true);
-    quota(c, 200, "Slide", data.kimi[1].interval, false);
-    quota(c, 250, "Week", data.kimi[1].weekly, true);
+    if (data.right_mode == RightMode::kMemo) {
+        memo_panel(c, data);
+    } else {
+        text(c, 264, 43, "KIMI 01", 15, true);
+        quota(c, 69, "Slide", data.kimi[0].interval, false);
+        quota(c, 119, "Week", data.kimi[0].weekly, true);
+        c.draw_line(264, 165, 392, 165);
+        text(c, 264, 174, "KIMI 02", 15, true);
+        quota(c, 200, "Slide", data.kimi[1].interval, false);
+        quota(c, 250, "Week", data.kimi[1].weekly, true);
+    }
 
     // Three large index columns, followed by decline-left/advance-right breadth.
     box(c, 8, 118, 246, 119);
@@ -191,6 +224,7 @@ void render_dashboard(Canvas &c, const PanelData &data) {
     else std::strcpy(value, "涨...");
     text(c, 246, 227, value, 18, false, TextAnchor::kRight);
     breadth_bar(c, data);
+    chat_bar(c, data);
 }
 
 

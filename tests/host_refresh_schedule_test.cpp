@@ -11,6 +11,11 @@ int main() {
     assert(kSntpIntervalUs == 30LL * 60 * 1000000);
     assert(kLocationIntervalUs == 24LL * 60 * 60 * 1000000);
 
+    assert(!parallel_fetch_available(kParallelFetchMinFreeBytes - 1, true));
+    assert(parallel_fetch_available(kParallelFetchMinFreeBytes, true));
+    assert(parallel_fetch_available(kParallelFetchMinFreeBytes * 2, true));
+    assert(!parallel_fetch_available(kParallelFetchMinFreeBytes * 2, false));
+
     KeyDebounce key;
     assert(!key.update(true, 100));
     assert(!key.update(true, 139));

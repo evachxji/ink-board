@@ -33,6 +33,8 @@ public:
     int draw_text(int x, int y, const char *text, int size,
                   FontKind kind = FontKind::kChinese,
                   TextAnchor anchor = TextAnchor::kLeft, bool black = true);
+    int draw_text_clipped(int x, int y, int max_width, const char *text, int size,
+                          FontKind kind = FontKind::kChinese, bool black = true);
 
     std::size_t black_count() const;
     const std::array<uint8_t, kBufferSize> &data() const { return pixels_; }

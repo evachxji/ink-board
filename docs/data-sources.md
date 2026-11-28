@@ -114,7 +114,7 @@ Authorization: Bearer {MOONSHOT_API_KEY}
 
 ## 接入与验证注意事项
 
-1. 在根目录 `config.h` 顶部填写 Wi-Fi SSID、密码，在底部填写两个 Kimi Code 账号各自的 API Key；该文件已加入 `.gitignore`，不要读取、打印或提交真实凭据。
+1. Wi-Fi 通过 `Xiaozhi-xxxx` 热点和 `http://192.168.4.1` 配网并保存到 NVS；在根目录 `config.h` 填写两个 Kimi Code 账号各自的 API Key，不要读取、打印或提交真实凭据。
 2. 若改用和风天气，需要专属 API Host 与 Key；采用 Open-Meteo 则不需要。
 3. 两个真实 Key 的线上响应已在实板核对；不要在日志中输出 Key、Authorization 或完整响应。
 4. ESP32-S3 实板 HTTPS CA、响应解析和局部刷新已验证；断线会持续自动重连。
@@ -125,3 +125,17 @@ Authorization: Bearer {MOONSHOT_API_KEY}
 - Kimi Code 平台区别：https://www.kimi.com/code/docs/
 - Kimi 会员额度说明：https://www.kimi.com/code/docs/kimi-code/membership.html
 - Kimi 开放平台余额：https://platform.kimi.com/docs/api/balance
+
+### 6. 小智 AI 对话与配网
+
+- 激活与版本入口：`https://api.tenclass.net/xiaozhi/ota/`，协议实现复用本机已验证的小智工程，不换用其他大模型 REST 接口。
+- 用户话术：`stt.text`；AI 分句回复：`tts.sentence_start.text`。语音为 Opus，本地唤醒模型为 `wn9_nihaoxiaozhi_tts`，使用 ES8311 / ES7210 和设备端 AEC。
+- 无已保存 Wi-Fi 或连接超时后，`78/esp-wifi-connect` 启动 `Xiaozhi-xxxx` 热点、DNS captive portal 与 `http://192.168.4.1` 网页，凭据写入 NVS。
+- GPIO0 BOOT 复用参考项目 `ToggleChatState()`：说话状态发送 abort，聆听状态关闭音频通道；启动阶段用于进入配网。
+- 真实唤醒、线上 STT/TTS、BOOT 按键和 RLCD 对话栏肉眼效果必须分别实测，不能由主机预览或构建成功推定。
+
+### 7. 待办事项
+
+- MCP 工具与参考项目一致：`self.memo.add`、`self.memo.list`、`self.memo.done`、`self.memo.clear`。
+- NVS `memo/items` 为 JSON 数组，每项 `t` 是可选 `HH:MM` 标签，`c` 是待办内容，最多 10 条；保留原项目数据即可直接迁移。
+- GPIO18 KEY 同时执行右栏 Kimi/待办切换和全量网络刷新。AI 操作后自动显示右栏待办并写回 NVS。
