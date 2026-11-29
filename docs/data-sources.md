@@ -16,7 +16,7 @@
 
 ### 1. 天气（只取天气状况，不取温湿度）
 
-开机和短按 KEY 时请求 `https://ipwho.is/`，读取 `latitude` 和 `longitude`；正常运行每 24 小时更新一次定位，天气每 5 分钟使用缓存坐标生成以下请求（不再固定鹿城区）：
+开机和长按 KEY 时请求 `https://ipwho.is/`，读取 `latitude` 和 `longitude`；正常运行每 24 小时更新一次定位，天气每 5 分钟使用缓存坐标生成以下请求（不再固定鹿城区）：
 
 ```text
 https://api.open-meteo.com/v1/forecast?latitude={IP定位纬度}&longitude={IP定位经度}&current=weather_code&timezone=auto
@@ -37,22 +37,22 @@ https://{API_HOST}/v7/weather/now?location=120.674231,28.003352&key={QWEATHER_KE
 一次请求三大指数：
 
 ```text
-https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006&fields=f2,f3,f12,f14&fltt=2
+https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006&fields=f2,f3,f4,f12,f14&fltt=2
 ```
 
 - `1.000001`：上证指数。
 - `1.000300`：沪深300。
 - `0.399006`：创业板指。
-- 数组 `data.diff[]`：`f14` 名称、`f2` 最新点位、`f3` 涨跌幅百分比。
+- 数组 `data.diff[]`：`f14` 名称、`f2` 最新点位、`f3` 涨跌幅百分比。金价另取 `f4` 涨跌额（人民币/克）。
 - `fltt=2` 让价格及百分比直接以小数返回，避免默认整数倍率造成误读。
 
 可将金价合并在同一请求中：
 
 ```text
-https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006,118.AU9999&fields=f2,f3,f12,f14&fltt=2
+https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006,118.AU9999&fields=f2,f3,f4,f12,f14&fltt=2
 ```
 
-`118.AU9999` 返回名称为“黄金9999”，`f2` 为人民币/克价格。面板若继续显示“金价”，应在接入说明中明确采用 Au99.99，而不是金店饰品金价。
+`118.AU9999` 返回名称为“黄金9999”，`f2` 为人民币/克价格，`f4` 为涨跌额。面板若继续显示“金价”，应在接入说明中明确采用 Au99.99，而不是金店饰品金价。
 
 其他常用指数代码（按需添加，不扩大当前三列布局）：
 
@@ -131,11 +131,17 @@ Authorization: Bearer {MOONSHOT_API_KEY}
 - 激活与版本入口：`https://api.tenclass.net/xiaozhi/ota/`，协议实现复用本机已验证的小智工程，不换用其他大模型 REST 接口。
 - 用户话术：`stt.text`；AI 分句回复：`tts.sentence_start.text`。语音为 Opus，本地唤醒模型为 `wn9_nihaoxiaozhi_tts`，使用 ES8311 / ES7210 和设备端 AEC。
 - 无已保存 Wi-Fi 或连接超时后，`78/esp-wifi-connect` 启动 `Xiaozhi-xxxx` 热点、DNS captive portal 与 `http://192.168.4.1` 网页，凭据写入 NVS。
-- GPIO0 BOOT 复用参考项目 `ToggleChatState()`：说话状态发送 abort，聆听状态关闭音频通道；启动阶段用于进入配网。
+- GPIO0 BOOT 在启动阶段用于进入配网；正常运行时切换完整 AI / 低功耗纯面板模式。关闭 AI 会停止音乐 HTTP 流、对话/TTS、唤醒词、AFE 和音频任务，关闭 codec 后进入 light sleep；Wi-Fi 保持 MAX_MODEM。
 - 真实唤醒、线上 STT/TTS、BOOT 按键和 RLCD 对话栏肉眼效果必须分别实测，不能由主机预览或构建成功推定。
 
 ### 7. 待办事项
 
 - MCP 工具与参考项目一致：`self.memo.add`、`self.memo.list`、`self.memo.done`、`self.memo.clear`。
 - NVS `memo/items` 为 JSON 数组，每项 `t` 是可选 `HH:MM` 标签，`c` 是待办内容，最多 10 条；保留原项目数据即可直接迁移。
-- GPIO18 KEY 同时执行右栏 Kimi/待办切换和全量网络刷新。AI 操作后自动显示右栏待办并写回 NVS。
+- GPIO18 KEY 短按只切换右栏 Kimi/待办，不请求网络；长按 800 ms 先显示网络数据 `...`，再执行全量网络刷新；定时刷新不提前清空旧数据。AI 操作后自动显示右栏待办并写回 NVS。
+
+### 8. 交易日历与行情调度
+
+- 年历接口：`https://timor.tech/api/holiday/year/{year}`，返回法定节假日和调休信息；开机与长按 KEY 强制请求，成功后缓存 30 天，跨年时立即请求新年度。
+- 自动行情刷新排除周末和 `holiday=true` 的工作日；调休上班的周六、周日仍按交易所规则休市。无当年有效年历时退化为普通周一至周五并记录警告。
+- 金价、指数和涨跌家数共用 09:30–11:35、13:00–15:05 请求窗口，后 5 分钟用于补到收盘数据。休市跳过请求时保留最后成功数据；开机和长按 KEY 不受该窗口限制。

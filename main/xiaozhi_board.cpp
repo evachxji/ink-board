@@ -31,7 +31,7 @@ public:
                 EnterWifiConfigMode();
                 return;
             }
-            app.ToggleChatState();
+            // 运行状态下的 AI 开关由 key_task 轮询处理，保证 light sleep 后仍可恢复。
         });
         InitializeMemoTools();
     }

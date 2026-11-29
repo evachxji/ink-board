@@ -24,13 +24,13 @@ int main() {
       {"f2":3606.49,"f3":3.73,"f14":"上证指数"},
       {"f2":4063.06,"f3":4.17,"f14":"沪深300"},
       {"f2":2443.96,"f3":-1.61,"f14":"创业板指"},
-      {"f2":779.96,"f3":-0.52,"f14":"黄金9999"}
+      {"f2":779.96,"f3":-0.52,"f4":-4.08,"f14":"黄金9999"}
     ]}})json";
     assert(panel::parse_market_api_json(market, data));
     assert(data.indices[0].value == 3606.49);
     assert(data.indices[1].change_percent == 4.17);
     assert(data.indices[2].change_percent == -1.61);
-    assert(data.gold_price == 779.96 && data.gold_valid);
+    assert(data.gold_price == 779.96 && data.gold_change == -4.08 && data.gold_valid);
     assert(data.indices_valid[0] && data.indices_valid[1] && data.indices_valid[2]);
     assert(!panel::parse_market_api_json("{\"data\":null}", data));
 

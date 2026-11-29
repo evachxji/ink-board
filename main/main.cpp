@@ -1,11 +1,15 @@
 #include <cstdio>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <sys/time.h>
 
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "reminder_sound.h"
@@ -40,16 +44,19 @@ const char *kTag = "ink_board";
 EXT_RAM_BSS_ATTR panel::Canvas canvas;  // 15KB framebuffer 放 PSRAM，给语音/TLS 让出内部 RAM
 panel::PanelData data;
 DisplayPort *display = nullptr;
+EventGroupHandle_t key_events = nullptr;
+std::atomic<bool> key_polling_active{false};
+std::atomic<bool> boot_polling_active{false};
 Shtc3 sensor;
 Battery battery;
 bool sensor_have_reading = false;
 bool battery_have_reading = false;
-EventGroupHandle_t key_events = nullptr;
 SemaphoreHandle_t display_mutex = nullptr;
 void check_memo_reminders();
 
 SemaphoreHandle_t memo_mutex = nullptr;
 const int kKeyEventBit = BIT0;
+const int kLongKeyEventBit = BIT1;
 
 void update_clock_from_system();
 
@@ -80,7 +87,8 @@ const DashboardRegion kDashboardRegions[] = {
     {kRegionKimi02, "Kimi 02", 256, 165, 399, 299},
     {kRegionIndices, "indices", 8, 120, 246, 210},
     {kRegionBreadth, "breadth", 8, 212, 246, 299},
-    {kRegionChat, "chat", 0, 216, 399, 299},
+    {kRegionChat, "chat", panel::kChatBubbleX0, panel::kChatBubbleY0,
+     panel::kChatBubbleX1, panel::kChatBubbleY1},
 };
 
 void paint_display_buffer() {
@@ -124,7 +132,6 @@ void on_fetch_region(panel_network::FetchRegion region, void *) {
         case FetchRegion::kBreadth: flush_display_regions(kRegionBreadth); break;
         case FetchRegion::kKimi01: flush_display_regions(kRegionKimi01); break;
         case FetchRegion::kKimi02: flush_display_regions(kRegionKimi02); break;
-        case FetchRegion::kAll: flush_display_regions(kRegionNetwork); break;
         case FetchRegion::kTime:
             update_clock_from_system();
             flush_display_regions(kRegionStatus);
@@ -139,10 +146,26 @@ void key_task(void *) {
     config.pull_up_en = GPIO_PULLUP_ENABLE;
     ESP_ERROR_CHECK(gpio_config(&config));
     KeyDebounce debounce;
+    KeyDebounce boot_debounce;
     for (;;) {
-        if (debounce.update(gpio_get_level(GPIO_NUM_18) == 0,
-                            static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS)))
-            xEventGroupSetBits(key_events, kKeyEventBit);
+        const uint32_t now_ms = static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        const KeyEvent event = debounce.update(gpio_get_level(GPIO_NUM_18) == 0, now_ms);
+        const KeyEvent boot_event = boot_debounce.update(gpio_get_level(GPIO_NUM_0) == 0, now_ms);
+        key_polling_active.store(debounce.polling_active(), std::memory_order_relaxed);
+        boot_polling_active.store(boot_debounce.polling_active(), std::memory_order_relaxed);
+        if (event != KeyEvent::kNone)
+            xEventGroupSetBits(key_events,
+                               event == KeyEvent::kLongPress ? kLongKeyEventBit : kKeyEventBit);
+        if (boot_event == KeyEvent::kShortPress) {
+            auto &app = Application::GetInstance();
+            const DeviceState state = app.GetDeviceState();
+            // light sleep 后原按钮 ISR 不再产生第二次点击；运行状态统一走轮询，避免双触发。
+            if (state != kDeviceStateStarting && state != kDeviceStateWifiConfiguring) {
+                ESP_LOGI(kTag, "BOOT short press: toggling AI low-power mode; last reset reason=%d",
+                         static_cast<int>(esp_reset_reason()));
+                app.ToggleLowPowerMode();
+            }
+        }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -153,10 +176,18 @@ void start_key_task() {
         ESP_LOGE(kTag, "KEY task initialization failed");
 }
 
-bool consume_key_event() {
-    if (!key_events || !(xEventGroupGetBits(key_events) & kKeyEventBit)) return false;
-    xEventGroupClearBits(key_events, kKeyEventBit);
-    return true;
+KeyEvent consume_key_event() {
+    if (!key_events) return KeyEvent::kNone;
+    const EventBits_t bits = xEventGroupGetBits(key_events);
+    if (bits & kLongKeyEventBit) {
+        xEventGroupClearBits(key_events, kLongKeyEventBit);
+        return KeyEvent::kLongPress;
+    }
+    if (bits & kKeyEventBit) {
+        xEventGroupClearBits(key_events, kKeyEventBit);
+        return KeyEvent::kShortPress;
+    }
+    return KeyEvent::kNone;
 }
 
 
@@ -214,6 +245,77 @@ void use_compile_time_fallback() {
     update_clock_from_system();
 }
 
+void update_ai_status() {
+    const bool enabled = !Application::GetInstance().IsLowPowerMode();
+    if (data.ai_enabled == enabled) return;
+    data.ai_enabled = enabled;
+    flush_display_regions(kRegionStatus);
+}
+
+void update_music_status() {
+    static int64_t last_update_us = 0;
+    const int64_t now_us = esp_timer_get_time();
+    if (now_us - last_update_us < 100000) return;
+    last_update_us = now_us;
+
+    auto &app = Application::GetInstance();
+    const bool playing = app.IsMusicPlaying();
+    std::string artist, title;
+    if (playing) {
+        artist = app.GetCurrentMusicArtist();
+        title = app.GetCurrentMusicTitle();
+    }
+    const bool changed = panel::set_music_track(data, artist.c_str(), title.c_str(), playing);
+    bool scrolled = false;
+    if (playing && !changed &&
+        canvas.text_width(data.music.label, 16, panel::FontKind::kChinese) > 149) {
+        data.music.scroll_offset += 2;
+        scrolled = true;
+    }
+    if (changed || scrolled) flush_display_regions(kRegionStatus);
+}
+
+void light_sleep_until_panel_work(int64_t last_minute, int64_t last_fetch) {
+    const int64_t timeout_us = panel_sleep_timeout_us(esp_timer_get_time(), last_minute, last_fetch);
+    if (timeout_us < 5000) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+        return;
+    }
+
+    // 使用 RTC 唤醒路径：BOOT=EXT0，KEY=EXT1 任意低电平；普通 GPIO 唤醒在本板实测无效。
+    esp_err_t result = esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(timeout_us));
+    if (result == ESP_OK) result = esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
+    if (result == ESP_OK)
+        result = esp_sleep_enable_ext1_wakeup_io(1ULL << GPIO_NUM_18, ESP_EXT1_WAKEUP_ANY_LOW);
+    if (result == ESP_OK) result = rtc_gpio_pullup_en(GPIO_NUM_0);
+    if (result == ESP_OK) result = rtc_gpio_pulldown_dis(GPIO_NUM_0);
+    if (result == ESP_OK) result = rtc_gpio_pullup_en(GPIO_NUM_18);
+    if (result == ESP_OK) result = rtc_gpio_pulldown_dis(GPIO_NUM_18);
+
+    // ST7305 的 RESET 必须在休眠期间锁高；同板参考实现缺少该保持会让屏幕复位变白。
+    if (result == ESP_OK) result = gpio_set_level(GPIO_NUM_41, 1);
+    if (result == ESP_OK) result = gpio_hold_en(GPIO_NUM_41);
+    if (result != ESP_OK) {
+        ESP_LOGW(kTag, "Panel sleep setup failed: %d; staying awake", static_cast<int>(result));
+        gpio_hold_dis(GPIO_NUM_41);
+        vTaskDelay(pdMS_TO_TICKS(25));
+        return;
+    }
+
+    ESP_LOGI(kTag, "Panel light sleep: %lld ms", static_cast<long long>(timeout_us / 1000));
+    result = esp_light_sleep_start();
+    gpio_hold_dis(GPIO_NUM_41);
+    if (result != ESP_OK) {
+        ESP_LOGW(kTag, "Panel light sleep failed: %d", static_cast<int>(result));
+        vTaskDelay(pdMS_TO_TICKS(25));
+        return;
+    }
+
+    ESP_LOGI(kTag, "Panel wake cause: %d", static_cast<int>(esp_sleep_get_wakeup_cause()));
+    // RTC 唤醒后恢复整屏，不能只刷新分钟区域；否则休眠前变白的区域会残留。
+    flush_display();
+}
+
 void panel_task(void *) {
     if (panel_network::wait_for_wifi(20000)) {
         data.wifi_strength = panel_network::signal_bars();
@@ -233,15 +335,33 @@ void panel_task(void *) {
     bool wifi_was_connected = panel_network::wifi_connected();
     TickType_t last_wake = xTaskGetTickCount();
     for (;;) {
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(25));
-        if (consume_key_event()) {
-            ESP_LOGI(kTag, "KEY pressed: refreshing all network services");
+        auto &app = Application::GetInstance();
+        if (key_polling_active.load(std::memory_order_relaxed) ||
+            boot_polling_active.load(std::memory_order_relaxed) ||
+            gpio_get_level(GPIO_NUM_18) == 0 || gpio_get_level(GPIO_NUM_0) == 0) {
+            // light sleep 会跳过松开采样；先完成消抖，保证下一次按下仍能产生事件。
+            vTaskDelay(pdMS_TO_TICKS(2));
+            last_wake = xTaskGetTickCount();
+        } else if (app.CanPanelSleep()) {
+            light_sleep_until_panel_work(last_minute, last_fetch);
+            // light sleep 期间 FreeRTOS tick 可能暂停，恢复正常轮询前重新对齐。
+            last_wake = xTaskGetTickCount();
+        } else {
+            vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(25));
+        }
+        const KeyEvent key_event = consume_key_event();
+        if (key_event == KeyEvent::kShortPress) {
+            ESP_LOGI(kTag, "KEY short press: switching right view only");
             xSemaphoreTake(memo_mutex, portMAX_DELAY);
             panel::toggle_right_mode(data);
             const panel::RightMode right_mode = data.right_mode;
             xSemaphoreGive(memo_mutex);
             flush_display_regions(kRegionKimi01 | kRegionKimi02);
             ESP_LOGI(kTag, "Right view: %s", right_mode == panel::RightMode::kMemo ? "memo" : "Kimi");
+        } else if (key_event == KeyEvent::kLongPress) {
+            ESP_LOGI(kTag, "KEY long press: refreshing all network services");
+            panel::clear_network_data(data);
+            flush_display_regions(kRegionNetwork);
             if (panel_network::wifi_connected()) {
                 panel_network::fetch_panel_data(data, on_fetch_region, nullptr, true, false);
                 wifi_was_connected = panel_network::wifi_connected();
@@ -250,6 +370,9 @@ void panel_task(void *) {
                 flush_display_regions(kRegionWeather);
             }
         }
+
+        update_ai_status();
+        update_music_status();
 
         int64_t now = esp_timer_get_time() / 1000000;
         if (now - last_minute >= 60) {
@@ -266,6 +389,10 @@ void panel_task(void *) {
             wifi_was_connected = wifi_now_connected;
             sample_sensor();
             sample_battery();
+            ESP_LOGI(kTag, "Memory internal: free=%u bytes, minimum=%u bytes; last reset reason=%d",
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                     static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
+                     static_cast<int>(esp_reset_reason()));
             flush_display_regions(kRegionMinute);
         }
 
@@ -280,6 +407,7 @@ void panel_task(void *) {
 }
 
 extern "C" void app_main(void) {
+    ESP_LOGW(kTag, "Reset reason: %d", static_cast<int>(esp_reset_reason()));
     esp_err_t nvs = nvs_flash_init();
     if (nvs == ESP_ERR_NVS_NO_FREE_PAGES || nvs == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -371,8 +499,8 @@ void check_memo_reminders() {
     auto display = Board::GetInstance().GetDisplay();
     display->ShowNotification(("待办提醒: " + content).c_str(), 10000);
 
-    // 播放音乐时只显示提醒，避免与音乐输出争用 codec；其余情况直接播放提示音。
-    if (app.IsMusicPlaying()) return;
+    // 纯面板模式保持静默；播放音乐时也只显示提醒，避免争用 codec。
+    if (app.IsLowPowerMode() || app.IsMusicPlaying()) return;
     play_reminder_sound();
 }
 

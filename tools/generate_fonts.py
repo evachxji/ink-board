@@ -10,7 +10,7 @@ CN_SIZES = (9, 10, 12, 13, 14, 15, 16, 18, 20, 27)
 NUM_SIZES = (10, 13, 15, 18, 19, 20, 24, 27, 30, 31)
 CN_EXTRA = (
     "星期账号年月日一二三四五六天涨平跌晴雨表实时金价元克上证券股沪深创业板"
-    "↑↓¥°·"
+    "↑↓¥°·喆"
 )
 
 
@@ -59,10 +59,34 @@ def weather_assets():
 
 
 def status_assets():
-    capsule = Image.new("L", (115, 28), 255)
+    capsule = Image.new("L", (125, 28), 255)
     cd = ImageDraw.Draw(capsule)
-    cd.rounded_rectangle((0, 0, 114, 27), radius=14, outline=0, width=1)
+    # 与原胶囊完全一致的单像素轮廓，左扩部分不得额外加粗。
+    cd.rounded_rectangle((0, 0, 124, 27), radius=14, outline=0, width=1)
     return capsule
+
+
+def wifi_slash_asset():
+    # 与参考 WiFi 关闭图标相同的斜杠：中间 3px，首尾 2px，范围 (1,1)-(22,22)。
+    mask = Image.new("1", (24, 24), 0)
+    for y in range(1, 23):
+        for x in (y - 1, y, y + 1):
+            if 1 <= x <= 22:
+                mask.putpixel((x, y), 1)
+    return mask
+
+
+def ai_asset(off=False):
+    image = Image.new("L", (24, 24), 255)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype(r"C:\Windows\Fonts\consolab.ttf", 16)
+    bbox = draw.textbbox((0, 0), "AI", font=font)
+    x = (24 - (bbox[2] - bbox[0])) // 2 - bbox[0]
+    y = (24 - (bbox[3] - bbox[1])) // 2 - bbox[1]
+    draw.text((x, y), "AI", font=font, fill=0)
+    if off:
+        image.paste(0, (0, 0), wifi_slash_asset())
+    return image
 
 
 # 1-bit conversions of the reference project's 24x24 RGB565 assets:
@@ -159,14 +183,24 @@ def main():
             except UnicodeDecodeError:
                 pass
 
+    gbk_chars = []
+    for high in range(0x81, 0x100):
+        for low in list(range(0x40, 0x7f)) + list(range(0x80, 0xff)):
+            try:
+                gbk_chars.append(bytes((high, low)).decode("gbk"))
+            except UnicodeDecodeError:
+                pass
+
     for numeric, sizes, path in ((False, CN_SIZES, args.cn_font),
                                  (True, NUM_SIZES, args.num_font)):
-        chars = ascii_chars + (list(CN_EXTRA) if not numeric else list("↑↓¥°"))
+        base_chars = ascii_chars + (list(CN_EXTRA) if not numeric else list("↑↓¥°"))
         for size in sizes:
+            chars = base_chars
             if not numeric and size == 16:
-                chars = sorted(set(chars + gb2312_chars), key=ord)
-            else:
-                chars = sorted(set(chars), key=ord)
+                chars = chars + gbk_chars + gb2312_chars
+            elif not numeric and size > 16:
+                chars = chars + gb2312_chars
+            chars = sorted(set(chars), key=ord)
             font = ImageFont.truetype(path, size)
             table_name = f"kGlyphs_{'num' if numeric else 'cn'}_{size}"
             rows = []
@@ -266,11 +300,21 @@ static const uint8_t kWeatherPixels[][kWeatherStride * kWeatherHeight] = {{
 {weather_packed}
 }};
 
-static const int kStatusCapsuleWidth = 115;
+static const int kStatusCapsuleWidth = 125;
 static const int kStatusCapsuleHeight = 28;
-static const int kStatusCapsuleStride = 15;
+static const int kStatusCapsuleStride = 16;
 static const uint8_t kStatusCapsulePixels[] = {{
 {format_bytes(capsule_packed)}
+}};
+
+static const int kAiWidth = 24;
+static const int kAiHeight = 24;
+static const int kAiStride = 3;
+static const uint8_t kAiPixels[] = {{
+{format_bytes(pack_image(ai_asset()))}
+}};
+static const uint8_t kAiOffPixels[] = {{
+{format_bytes(pack_image(ai_asset(True)))}
 }};
 
 static const int kWifiWidth = 24;

@@ -195,7 +195,8 @@ void Application::Run() {
         MAIN_EVENT_START_LISTENING |
         MAIN_EVENT_STOP_LISTENING |
         MAIN_EVENT_ACTIVATION_DONE |
-        MAIN_EVENT_STATE_CHANGED;
+        MAIN_EVENT_STATE_CHANGED |
+        MAIN_EVENT_TOGGLE_LOW_POWER;
 
     while (true) {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
@@ -219,6 +220,10 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_STATE_CHANGED) {
             HandleStateChangedEvent();
+        }
+
+        if (bits & MAIN_EVENT_TOGGLE_LOW_POWER) {
+            HandleToggleLowPowerEvent();
         }
 
         if (bits & MAIN_EVENT_TOGGLE_CHAT) {
@@ -663,7 +668,7 @@ void Application::Alert(const char* status, const char* message, const char* emo
     display->SetStatus(status);
     display->SetEmotion(emotion);
     display->SetChatMessage("system", message);
-    if (!sound.empty()) {
+    if (!low_power_mode_.load() && !sound.empty()) {
         audio_service_.PlaySound(sound);
     }
 }
@@ -681,6 +686,48 @@ void Application::ToggleChatState() {
     xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT);
 }
 
+void Application::ToggleLowPowerMode() {
+    xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_LOW_POWER);
+}
+
+void Application::HandleToggleLowPowerEvent() {
+    auto display = Board::GetInstance().GetDisplay();
+    if (!low_power_mode_.load()) {
+        // 先置标志阻止新唤醒/播放，再串行终止已有音乐、对话、TTS 和音频任务。
+        low_power_mode_.store(true);
+        ESP_LOGI(TAG, "Entering panel-only low-power mode");
+        StopMusicPlayback(false);
+        if (GetDeviceState() == kDeviceStateSpeaking) AbortSpeaking(kAbortReasonNone);
+        if (protocol_ && protocol_->IsAudioChannelOpened()) protocol_->CloseAudioChannel();
+        SetDeviceState(kDeviceStateIdle);
+        audio_service_.EnableAudioTesting(false);
+        audio_service_.EnableVoiceProcessing(false);
+        audio_service_.EnableWakeWordDetection(false);
+        audio_service_.SetExternalPlaybackActive(false);
+        audio_service_.Stop();
+        // 方案 A：Wi-Fi 保持连接，仅使用 MAX_MODEM；不断开面板数据链路。
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+        display->SetMusicLyric("");
+        display->SetMusicProgress(0, 1);
+        display->ClearChatMessages();
+        display->SetStatus("AI 已关闭");
+    } else {
+        ESP_LOGI(TAG, "Restoring full AI mode; internal free=%u, minimum=%u",
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                 static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+        audio_service_.Start();
+        if (!audio_service_.IsRunning()) {
+            ESP_LOGE(TAG, "AI restore failed; staying in panel-only mode");
+            return;
+        }
+        low_power_mode_.store(false);
+        SetDeviceState(kDeviceStateIdle);
+        audio_service_.EnableWakeWordDetection(true);
+        display->ClearChatMessages();
+        display->SetStatus(Lang::Strings::STANDBY);
+    }
+}
+
 void Application::StartListening() {
     xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING);
 }
@@ -690,6 +737,7 @@ void Application::StopListening() {
 }
 
 void Application::HandleToggleChatEvent() {
+    if (low_power_mode_.load()) return;
     auto state = GetDeviceState();
     
     if (state == kDeviceStateActivating) {
@@ -734,6 +782,7 @@ void Application::HandleToggleChatEvent() {
 }
 
 void Application::ContinueOpenAudioChannel(ListeningMode mode) {
+    if (low_power_mode_.load()) return;
     // Check state again in case it was changed during scheduling
     if (GetDeviceState() != kDeviceStateConnecting) {
         return;
@@ -749,6 +798,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 }
 
 void Application::HandleStartListeningEvent() {
+    if (low_power_mode_.load()) return;
     auto state = GetDeviceState();
     
     if (state == kDeviceStateActivating) {
@@ -802,6 +852,7 @@ void Application::HandleStopListeningEvent() {
 }
 
 void Application::HandleWakeWordDetectedEvent() {
+    if (low_power_mode_.load()) return;
     if (IsMusicPlaying()) {
         StopMusicPlayback();
     }
@@ -866,6 +917,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 }
 
 void Application::HandleStateChangedEvent() {
+    if (low_power_mode_.load()) return;
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
 
@@ -1059,7 +1111,7 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
 }
 
 bool Application::CanEnterSleepMode() {
-    if (GetDeviceState() != kDeviceStateIdle) {
+    if (!CanPanelSleep() || GetDeviceState() != kDeviceStateIdle) {
         return false;
     }
 
@@ -1112,12 +1164,12 @@ void Application::SetAecMode(AecMode mode) {
 }
 
 void Application::PlaySound(const std::string_view& sound) {
-    audio_service_.PlaySound(sound);
+    if (!low_power_mode_.load()) audio_service_.PlaySound(sound);
 }
 
 bool Application::PlayMusicFromUrl(const std::string& url, const std::string& title, const std::string& artist,
                                    const std::string& lyric, const std::string& lyric_url) {
-    if (url.empty()) {
+    if (low_power_mode_.load() || url.empty()) {
         return false;
     }
 
@@ -1160,6 +1212,7 @@ bool Application::PlayMusicFromUrl(const std::string& url, const std::string& ti
         music_progress_ms_.store(0);
         music_total_ms_.store(0);
         current_music_title_ = title;
+        current_music_artist_ = artist;
         current_music_url_ = url;
     }
 
@@ -1212,6 +1265,7 @@ bool Application::PlayMusicFromUrl(const std::string& url, const std::string& ti
         music_playing_.store(false);
         music_playback_task_handle_ = nullptr;
         current_music_title_.clear();
+        current_music_artist_.clear();
         return false;
     }
 
@@ -1609,6 +1663,7 @@ void Application::MusicPlaybackTask(std::string url, std::string title, std::str
         last_play_finished_ms_ = esp_timer_get_time() / 1000;
 
         current_music_title_.clear();
+        current_music_artist_.clear();
     }
 
     // 播放结束，恢复 WiFi 省电模式
@@ -1659,12 +1714,14 @@ void Application::StopMusicPlayback(bool clear_lyric) {
     {
         std::lock_guard<std::mutex> lock(music_playback_mutex_);
         handle = music_playback_task_handle_;
-        if (handle == nullptr) {
-            music_playing_.store(false);
-            current_music_title_.clear();
-        } else {
+        if (handle != nullptr) {
             stop_music_playback_.store(true);
         }
+        // BOOT/用户停止时立即发布停止状态，面板无需等待 HTTP 流退出即可恢复日期。
+        // 歌曲元数据同步清空；后台任务仍在下方安全退出并释放解码器、网络与音频资源。
+        music_playing_.store(false);
+        current_music_title_.clear();
+        current_music_artist_.clear();
     }
 
     // 等待播放任务主动退出，避免直接删任务导致解码器/HTTP 资源泄漏。

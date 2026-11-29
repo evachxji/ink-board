@@ -1,4 +1,5 @@
 #include "panel_data.h"
+#include <cstdio>
 #include <cstring>
 #include "panel_utils.h"
 
@@ -12,6 +13,7 @@ void age_quota(Quota &quota, uint32_t elapsed) {
 PanelData demo_panel_data() {
     PanelData data = {};
     data.wifi_strength = 0;
+    data.ai_enabled = true;
     data.battery_percent = 93;
     data.sensor_valid = true;
     data.temperature = 23;
@@ -55,11 +57,33 @@ void set_chat_message(PanelData &data, ChatRole role, const char *content) {
     char *target = role == ChatRole::kUser ? data.chat.user : data.chat.assistant;
     std::strncpy(target, content, sizeof(data.chat.user) - 1);
     target[sizeof(data.chat.user) - 1] = '\0';
+    data.chat.role = role;
     data.chat.visible = true;
 }
 
 void clear_chat_messages(PanelData &data) {
     data.chat = {};
+}
+
+bool set_music_track(PanelData &data, const char *artist, const char *title, bool playing) {
+    char label[sizeof(data.music.label)] = {};
+    if (playing) {
+        const char *safe_artist = artist ? artist : "";
+        const char *safe_title = title ? title : "";
+        if (safe_artist[0] && safe_title[0])
+            std::snprintf(label, sizeof(label), "%s - %s", safe_artist, safe_title);
+        else if (safe_artist[0] || safe_title[0])
+            std::snprintf(label, sizeof(label), "%s%s", safe_artist, safe_title);
+        else
+            std::snprintf(label, sizeof(label), "未知歌曲");
+    }
+    if (data.music.playing == playing && std::strcmp(data.music.label, label) == 0)
+        return false;
+    data.music.playing = playing;
+    std::strncpy(data.music.label, label, sizeof(data.music.label) - 1);
+    data.music.label[sizeof(data.music.label) - 1] = '\0';
+    data.music.scroll_offset = 0;
+    return true;
 }
 
 void toggle_right_mode(PanelData &data) {

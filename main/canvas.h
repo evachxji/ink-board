@@ -35,6 +35,8 @@ public:
                   TextAnchor anchor = TextAnchor::kLeft, bool black = true);
     int draw_text_clipped(int x, int y, int max_width, const char *text, int size,
                           FontKind kind = FontKind::kChinese, bool black = true);
+    void draw_text_scrolled(int x, int y, int max_width, const char *text, int size,
+                            int x_offset, FontKind kind = FontKind::kChinese, bool black = true);
 
     std::size_t black_count() const;
     const std::array<uint8_t, kBufferSize> &data() const { return pixels_; }

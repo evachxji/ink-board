@@ -51,7 +51,7 @@ function Get-FirmwareInputs {
     )
     foreach ($name in @(
         "CMakeLists.txt", "partitions.csv", "sdkconfig", "sdkconfig.defaults", "config.h",
-        "panel_config.h", "tools\generate_fonts.py", "dependencies.lock"
+        "tools\generate_fonts.py", "dependencies.lock"
     )) {
         $path = Join-Path $script:Root $name
         if (Test-Path $path -PathType Leaf) { $files += Get-Item -LiteralPath $path }
@@ -108,7 +108,7 @@ function Get-EspPorts {
 try {
     Set-Location -LiteralPath $script:Root
     Step "检查本地配置"
-    foreach ($name in @("config", "panel_config")) {
+    foreach ($name in @("config")) {
         $local = Join-Path $script:Root "$name.h"
         $example = Join-Path $script:Root "$name.example.h"
         if (-not (Test-Path $local -PathType Leaf)) {
@@ -121,21 +121,24 @@ try {
     Step "检查 QQ 音乐会员 Cookie（可选）"
     $qqCookieHeader = Join-Path $script:Root "components\xiaozhi\qq_music_cookie.h"
     if (Test-Path $qqCookieHeader -PathType Leaf) {
-        Write-Host "已配置 QQ 音乐 Cookie（更新请运行 tools\set_cookie.py 后重新烧录）。"
+        Write-Host "已配置 QQ 音乐 Cookie。"
+        $answer = Read-Host "是否再次配置 QQ 音乐会员 Cookie？输入 Y 确认，直接回车默认 N"
     } else {
         Write-Host "未配置 QQ 音乐 Cookie：小智点歌只能尝试免登录歌曲，会员歌曲会提示不可用。"
-        $answer = Read-Host "现在配置吗？输入 Y 粘贴 Cookie，其他任意键跳过直接烧录"
-        if ($answer -match '^(?i)y(es)?$') {
-            if (-not $script:SystemPython) { throw "未找到 python，无法配置 Cookie。请安装 Python 或手动运行 tools\set_cookie.py。" }
-            Write-Host "即将打开 QQ 音乐网页版，请登录后按提示复制 Cookie。" -ForegroundColor Cyan
-            Start-Process "https://y.qq.com"
-            & $script:SystemPython (Join-Path $script:Root "tools\set_cookie.py")
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "已取消 Cookie 配置，按未配置继续烧录。" -ForegroundColor Yellow
-            }
-        } else {
-            Write-Host "已跳过，可随时运行 tools\set_cookie.py 配置后重新烧录。"
+        $answer = Read-Host "现在配置吗？输入 Y 粘贴 Cookie，直接回车默认 N"
+    }
+    if ($answer -match '^(?i)y(es)?$') {
+        if (-not $script:SystemPython) { throw "未找到 python，无法配置 Cookie。请安装 Python 或手动运行 tools\set_cookie.py。" }
+        Write-Host "即将打开 QQ 音乐网页版，请登录后按提示复制 Cookie。" -ForegroundColor Cyan
+        Start-Process "https://y.qq.com"
+        & $script:SystemPython (Join-Path $script:Root "tools\set_cookie.py")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Cookie 配置未完成，按当前配置继续烧录。" -ForegroundColor Yellow
         }
+    } elseif (Test-Path $qqCookieHeader -PathType Leaf) {
+        Write-Host "已保留现有 QQ 音乐 Cookie。"
+    } else {
+        Write-Host "已跳过，可随时运行 tools\set_cookie.py 配置后重新烧录。"
     }
 
     Initialize-Idf

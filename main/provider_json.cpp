@@ -169,9 +169,12 @@ bool parse_market_api_json(const char *json, PanelData &data) {
         double price, change;
         if (!name || !number(quote, "f2", price)) continue;
         if (std::strcmp(name, "黄金9999") == 0) {
-            updated.gold_price = price;
-            updated.gold_valid = true;
-            changed = true;
+            if (number(quote, "f4", change)) {
+                updated.gold_price = price;
+                updated.gold_change = change;
+                updated.gold_valid = true;
+                changed = true;
+            }
             continue;
         }
         int index = -1;

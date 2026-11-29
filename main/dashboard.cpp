@@ -1,7 +1,10 @@
 #include "dashboard.h"
 
+#include "chat_avatar.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 #include "fonts.h"
 #include "panel_utils.h"
 #include "provider_json.h"
@@ -82,15 +85,113 @@ void breadth_bar(Canvas &c, const PanelData &data) {
     c.draw_rect(x0, y0, x1, y1);
 }
 
+void music_bar(Canvas &c, const MusicData &music) {
+    const int x = 96, y = 4, width = 165, height = 28;
+    const int cap = height / 2;
+    for (int yy = 0; yy < height; ++yy) {
+        for (int xx = 0; xx < width; ++xx) {
+            const int source_x = xx < cap ? xx :
+                                 (xx >= width - cap ? kStatusCapsuleWidth - width + xx :
+                                  kStatusCapsuleWidth / 2);
+            if (kStatusCapsulePixels[yy * kStatusCapsuleStride + source_x / 8] &
+                (0x80 >> (source_x % 8)))
+                c.set_pixel(x + xx, y + yy);
+        }
+    }
+
+    const int text_x = x + cap, text_width = width - cap * 2;
+    const int label_width = c.text_width(music.label, 16, FontKind::kChinese);
+    if (label_width <= text_width) {
+        c.draw_text_clipped(text_x + (text_width - label_width) / 2, 10,
+                            text_width, music.label, 16);
+        return;
+    }
+    const int period = label_width + 24;
+    const int offset = static_cast<int>(music.scroll_offset % period);
+    c.draw_text_scrolled(text_x, 10, text_width, music.label, 16, -offset);
+    c.draw_text_scrolled(text_x, 10, text_width, music.label, 16, period - offset);
+}
+
+void fill_rounded(Canvas &c, int x, int y, int width, int height, int radius,
+                  bool black = true) {
+    for (int yy = 0; yy < height; ++yy) {
+        const int dy = yy < radius ? radius - yy :
+                       (yy >= height - radius ? yy - (height - radius - 1) : 0);
+        int inset = 0;
+        if (dy > 0) {
+            inset = radius;
+            for (int dx = radius; dx >= 0; --dx) {
+                if (dx * dx + dy * dy <= radius * radius) {
+                    inset = radius - dx;
+                    break;
+                }
+            }
+        }
+        c.fill_rect(x + inset, y + yy, width - inset * 2, 1, black);
+    }
+}
+
+int chat_utf8_size(const char *text) {
+    const unsigned char first = static_cast<unsigned char>(text[0]);
+    int length = 1;
+    if ((first & 0xe0) == 0xc0) length = 2;
+    else if ((first & 0xf0) == 0xe0) length = 3;
+    else if ((first & 0xf8) == 0xf0) length = 4;
+    for (int i = 1; i < length; ++i)
+        if ((static_cast<unsigned char>(text[i]) & 0xc0) != 0x80) return 1;
+    return length;
+}
+
+std::vector<std::string> chat_lines(Canvas &c, const char *message, int max_width) {
+    std::vector<std::string> lines;
+    std::string line;
+    const char *cursor = message;
+    while (*cursor && lines.size() < 5) {
+        const int length = chat_utf8_size(cursor);
+        std::string candidate = line;
+        candidate.append(cursor, length);
+        if (!line.empty() && c.text_width(candidate.c_str(), 16, FontKind::kChinese) > max_width) {
+            lines.push_back(line);
+            line.assign(cursor, length);
+        } else {
+            line.swap(candidate);
+        }
+        cursor += length;
+    }
+    if (!line.empty() && lines.size() < 5) lines.push_back(line);
+    return lines;
+}
+
+void chat_face(Canvas &c) {
+    c.draw_bitmap(43, 191, kChatAvatarWidth, kChatAvatarHeight,
+                  kChatAvatarStride, kChatAvatarPixels);
+}
+
 void chat_bar(Canvas &c, const PanelData &data) {
     if (!data.chat.visible) return;
-    c.draw_rect(0, 216, 399, 299);
-    c.fill_rect(1, 217, 398, 82, false);
-    c.draw_line(1, 253, 398, 253);
-    text(c, 8, 225, "我", 16);
-    text(c, 8, 261, "小智", 16);
-    c.draw_text_clipped(42, 225, 350, data.chat.user, 16);
-    c.draw_text_clipped(42, 261, 350, data.chat.assistant, 16);
+
+    // Reference AI card, widened to 90% of the 400px screen: 360x122.
+    fill_rounded(c, kChatBubbleX0, kChatBubbleY0,
+                 kChatBubbleX1 - kChatBubbleX0 + 1, kChatBubbleY1 - kChatBubbleY0 + 1, 15);
+    fill_rounded(c, 22, 172, 356, 118, 13, false);
+    fill_rounded(c, 27, 177, 346, 108, 10);
+    fill_rounded(c, 29, 179, 342, 104, 8, false);
+
+    chat_face(c);
+    const char *caption = data.chat.role == ChatRole::kUser ? "倾听" :
+                          (data.chat.role == ChatRole::kAssistant ? "说话" : "待命");
+    text(c, 67, 251, caption, 16, false, TextAnchor::kMiddle);
+    c.fill_rect(105, 185, 2, 92);
+
+    const char *message = data.chat.role == ChatRole::kUser ? data.chat.user : data.chat.assistant;
+    const std::vector<std::string> lines = chat_lines(c, message, 260);
+    const int line_height = 19;
+    const int text_height = lines.empty() ? 0 : static_cast<int>(lines.size()) * line_height - 3;
+    int y = 179 + (104 - text_height) / 2;
+    for (const std::string &line : lines) {
+        c.draw_text_clipped(111, y, 260, line.c_str(), 16);
+        y += line_height;
+    }
 }
 
 void memo_panel(Canvas &c, const PanelData &data) {
@@ -138,11 +239,14 @@ void render_dashboard(Canvas &c, const PanelData &data) {
     } else {
         std::snprintf(value, sizeof(value), "--月--日 星期-");
     }
-    text(c, 100, 7, value, 20);
+    if (data.music.playing) music_bar(c, data.music);
+    else text(c, 100, 7, value, 20);
 
-    // Reference weather UI: 115x28 capsule, 24px icons and Alibaba PuHui 16.
-    c.draw_bitmap(277, 4, kStatusCapsuleWidth, kStatusCapsuleHeight,
+    // 125x28 单像素胶囊：24px AI / WiFi 并排；音乐胶囊右缘同步缩到 260。
+    c.draw_bitmap(267, 4, kStatusCapsuleWidth, kStatusCapsuleHeight,
                   kStatusCapsuleStride, kStatusCapsulePixels);
+    c.draw_bitmap(270, 6, kAiWidth, kAiHeight, kAiStride,
+                  data.ai_enabled ? kAiPixels : kAiOffPixels);
     const int bars = data.wifi_strength < 0 ? 0 : (data.wifi_strength > 4 ? 4 : data.wifi_strength);
     const uint8_t *wifi_pixels = bars == 0 ? kWifiOffPixels : (bars <= 2 ? kWifiLowPixels : kWifiPixels);
     c.draw_bitmap(295, 6, kWifiWidth, kWifiHeight, kWifiStride, wifi_pixels);
@@ -175,13 +279,18 @@ void render_dashboard(Canvas &c, const PanelData &data) {
     else std::snprintf(value, sizeof(value), "--%%");
     text(c, 109, 82, value, 20, true);
 
-    // Gold shares the same row and shows only its title and price.
-    text(c, 157, 58, "实时金价", 20);
+    // Center the three-line gold group inside the top-left panel.
+    text(c, 157, 47, "实时金价", 20);
     if (data.gold_valid) {
         std::snprintf(value, sizeof(value), "%.2f", data.gold_price);
-        text(c, 157, 82, value, 24, true);
+        text(c, 157, 71, value, 24, true);
+        const char *arrow = data.gold_change > 0 ? "↑" :
+                            (data.gold_change < 0 ? "↓" : "");
+        std::snprintf(value, sizeof(value), "%+.2f %s", data.gold_change, arrow);
+        text(c, 157, 97, value, 18, true);
     } else {
-        text(c, 196, 82, "...", 24, true, TextAnchor::kMiddle);
+        text(c, 196, 71, "...", 24, true, TextAnchor::kMiddle);
+        text(c, 196, 97, "...", 16, true, TextAnchor::kMiddle);
     }
 
     if (data.right_mode == RightMode::kMemo) {

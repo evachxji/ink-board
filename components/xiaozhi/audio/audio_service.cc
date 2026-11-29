@@ -1,5 +1,6 @@
 #include "audio_service.h"
 #include <esp_log.h>
+#include <esp_heap_caps.h>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)        \
@@ -123,62 +124,110 @@ void AudioService::Initialize(AudioCodec* codec) {
 }
 
 void AudioService::Start() {
+    if (!IsStopped()) {
+        ESP_LOGE(TAG, "Cannot restart audio service before all audio tasks have stopped");
+        return;
+    }
+
+    // BOOT 关闭/恢复只复用静态栈，避免音乐/TLS 后内部 RAM 不足导致任务创建失败。
+    // 三个栈合计约 34 KB，一次性放在 PSRAM；TCB 静态复用，任务退出语义保持不变。
+    static StackType_t* input_stack = nullptr;
+    static StackType_t* output_stack = nullptr;
+    static StackType_t* opus_stack = nullptr;
+    static StaticTask_t input_tcb;
+    static StaticTask_t output_tcb;
+    static StaticTask_t opus_tcb;
+    if (input_stack == nullptr) input_stack = static_cast<StackType_t*>(heap_caps_malloc(2048 * 3, MALLOC_CAP_SPIRAM));
+    if (output_stack == nullptr) output_stack = static_cast<StackType_t*>(heap_caps_malloc(2048 * 2, MALLOC_CAP_SPIRAM));
+    if (opus_stack == nullptr) opus_stack = static_cast<StackType_t*>(heap_caps_malloc(2048 * 12, MALLOC_CAP_SPIRAM));
+    if (input_stack == nullptr || output_stack == nullptr || opus_stack == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate persistent audio stacks in PSRAM");
+        return;
+    }
+
     service_stopped_ = false;
+    external_playback_active_ = false;
     xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING);
 
     esp_timer_start_periodic(audio_power_timer_, 1000000);
 
 #if CONFIG_USE_AUDIO_PROCESSOR
     /* Start the audio input task */
-    xTaskCreatePinnedToCore([](void* arg) {
+    audio_input_task_handle_ = xTaskCreateStaticPinnedToCore([](void* arg) {
         AudioService* audio_service = (AudioService*)arg;
         audio_service->AudioInputTask();
+        audio_service->audio_input_task_handle_ = nullptr;
         vTaskDelete(NULL);
-    }, "audio_input", 2048 * 3, this, 8, &audio_input_task_handle_, 0);
+    }, "audio_input", 2048 * 3, this, 8, input_stack, &input_tcb, 0);
 
     /* Start the audio output task */
-    xTaskCreate([](void* arg) {
+    audio_output_task_handle_ = xTaskCreateStatic([](void* arg) {
         AudioService* audio_service = (AudioService*)arg;
         audio_service->AudioOutputTask();
+        audio_service->audio_output_task_handle_ = nullptr;
         vTaskDelete(NULL);
-    }, "audio_output", 2048 * 2, this, 4, &audio_output_task_handle_);
+    }, "audio_output", 2048 * 2, this, 4, output_stack, &output_tcb);
 #else
     /* Start the audio input task */
-    xTaskCreate([](void* arg) {
+    audio_input_task_handle_ = xTaskCreateStatic([](void* arg) {
         AudioService* audio_service = (AudioService*)arg;
         audio_service->AudioInputTask();
+        audio_service->audio_input_task_handle_ = nullptr;
         vTaskDelete(NULL);
-    }, "audio_input", 2048 * 2, this, 8, &audio_input_task_handle_);
+    }, "audio_input", 2048 * 2, this, 8, input_stack, &input_tcb);
 
     /* Start the audio output task */
-    xTaskCreate([](void* arg) {
+    audio_output_task_handle_ = xTaskCreateStatic([](void* arg) {
         AudioService* audio_service = (AudioService*)arg;
         audio_service->AudioOutputTask();
+        audio_service->audio_output_task_handle_ = nullptr;
         vTaskDelete(NULL);
-    }, "audio_output", 2048, this, 4, &audio_output_task_handle_);
+    }, "audio_output", 2048, this, 4, output_stack, &output_tcb);
 #endif
 
     /* Start the opus codec task */
-    xTaskCreate([](void* arg) {
+    opus_codec_task_handle_ = xTaskCreateStatic([](void* arg) {
         AudioService* audio_service = (AudioService*)arg;
         audio_service->OpusCodecTask();
+        audio_service->opus_codec_task_handle_ = nullptr;
         vTaskDelete(NULL);
-    }, "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
+    }, "opus_codec", 2048 * 12, this, 2, opus_stack, &opus_tcb);
 }
 
 void AudioService::Stop() {
     esp_timer_stop(audio_power_timer_);
     service_stopped_ = true;
+    external_playback_active_ = false;
+    // 置位只为唤醒阻塞中的输入任务；任务看到 service_stopped_ 后会自行退出。
     xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING |
         AS_EVENT_WAKE_WORD_RUNNING |
         AS_EVENT_AUDIO_PROCESSOR_RUNNING);
 
-    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
-    audio_encode_queue_.clear();
-    audio_decode_queue_.clear();
-    audio_playback_queue_.clear();
-    audio_testing_queue_.clear();
-    audio_queue_cv_.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+        audio_encode_queue_.clear();
+        audio_decode_queue_.clear();
+        audio_send_queue_.clear();
+        audio_playback_queue_.clear();
+        audio_testing_queue_.clear();
+        timestamp_queue_.clear();
+        audio_queue_cv_.notify_all();
+    }
+
+    // 不能在任务仍访问 codec/队列时重启或进 light sleep，最多等待 3 秒。
+    const TickType_t started = xTaskGetTickCount();
+    while (!IsStopped() && xTaskGetTickCount() - started < pdMS_TO_TICKS(3000)) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!IsStopped()) {
+        ESP_LOGE(TAG, "Timed out waiting for audio tasks to stop");
+        return;
+    }
+    // 任务全部退出后再关闭麦克风、功放和 I2S/codec，恢复时按需重新打开。
+    if (codec_) {
+        codec_->EnableInput(false);
+        codec_->EnableOutput(false);
+    }
 }
 
 bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples) {
@@ -512,6 +561,7 @@ void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t
 }
 
 bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait) {
+    if (service_stopped_) return false;
     std::unique_lock<std::mutex> lock(audio_queue_mutex_);
     decode_push_total_++;
     if (audio_decode_queue_.size() >= MAX_DECODE_PACKETS_IN_QUEUE) {
@@ -569,6 +619,7 @@ std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {
 }
 
 void AudioService::EnableWakeWordDetection(bool enable) {
+    if (enable && service_stopped_) return;
     if (!wake_word_) {
         return;
     }
@@ -599,6 +650,7 @@ void AudioService::EnableWakeWordDetection(bool enable) {
 }
 
 void AudioService::EnableVoiceProcessing(bool enable) {
+    if (enable && service_stopped_) return;
     ESP_LOGD(TAG, "%s voice processing", enable ? "Enabling" : "Disabling");
     if (enable) {
         if (!audio_processor_initialized_) {
@@ -653,6 +705,7 @@ void AudioService::SetCallbacks(AudioServiceCallbacks& callbacks) {
 }
 
 void AudioService::PlaySound(const std::string_view& ogg) {
+    if (service_stopped_) return;
     if (!codec_->output_enabled()) {
         esp_timer_stop(audio_power_timer_);
         esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);

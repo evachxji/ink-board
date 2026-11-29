@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstdio>
 #include "display_region.h"
+#include "dashboard.h"
 
 int main() {
     DisplayWindow w = {};
@@ -24,6 +25,14 @@ int main() {
     assert(w.row_start == 199 && w.row_end == 199);
     assert(w.block_start == 0 && w.block_count == 3);
     assert(window_byte_count(w) == 3);
+
+    // The chat popup and its partial-refresh region share these bounds.
+    assert(make_landscape_window({panel::kChatBubbleX0, panel::kChatBubbleY0,
+                                  panel::kChatBubbleX1, panel::kChatBubbleY1}, w));
+    assert(w.rect.x0 == 20 && w.rect.x1 == 379);
+    assert(w.rect.y0 == 168 && w.rect.y1 == 299);
+    assert(w.column_start == 0x20 && w.column_end == 0x2A);
+    assert(w.row_start == 10 && w.row_end == 189);
 
     assert(make_landscape_window({8, 42, 130, 124}, w));
     assert(w.rect.x0 == 8 && w.rect.x1 == 131 && w.rect.y0 == 36 && w.rect.y1 == 131);

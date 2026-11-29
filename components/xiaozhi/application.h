@@ -33,6 +33,7 @@
 #define MAIN_EVENT_START_LISTENING      (1 << 10)
 #define MAIN_EVENT_STOP_LISTENING       (1 << 11)
 #define MAIN_EVENT_STATE_CHANGED        (1 << 12)
+#define MAIN_EVENT_TOGGLE_LOW_POWER     (1 << 13)
 
 
 enum AecMode {
@@ -93,6 +94,11 @@ public:
      */
     void ToggleChatState();
 
+    // BOOT 切换完整 AI / 纯面板低功耗模式；事件在 Application 主任务串行处理。
+    void ToggleLowPowerMode();
+    bool IsLowPowerMode() const { return low_power_mode_.load(); }
+    bool CanPanelSleep() const { return low_power_mode_.load() && audio_service_.IsStopped(); }
+
     /**
      * Start listening (event-based, thread-safe)
      * Sends MAIN_EVENT_START_LISTENING to be handled in Run()
@@ -120,6 +126,7 @@ public:
     uint32_t GetMusicProgressMs() const { return music_progress_ms_.load(); }
     uint32_t GetMusicTotalMs() const { return music_total_ms_.load(); }
     std::string GetCurrentMusicTitle() const { std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(music_playback_mutex_)); return current_music_title_; }
+    std::string GetCurrentMusicArtist() const { std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(music_playback_mutex_)); return current_music_artist_; }
     std::string GetCurrentMusicUrl() const { std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(music_playback_mutex_)); return current_music_url_; }
     void UpdateMusicLyric(const std::string& lyric);
     AudioService& GetAudioService() { return audio_service_; }
@@ -152,11 +159,13 @@ private:
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     std::atomic<bool> music_playing_{false};
+    std::atomic<bool> low_power_mode_{false};
     std::atomic<bool> stop_music_playback_{false};
     std::atomic<uint32_t> music_progress_ms_{0};  // 当前播放位置（毫秒），供 MCP 查询
     std::atomic<uint32_t> music_total_ms_{0};     // 歌曲总时长（毫秒，来自歌词末尾时间戳）
     TaskHandle_t music_playback_task_handle_ = nullptr;
     std::string current_music_title_;
+    std::string current_music_artist_;
     std::string current_music_url_;             // 当前播放的 URL（供 MCP 查询）
     std::string last_played_url_;               // 上一次播放的 URL（防重播用）
     int64_t last_play_finished_ms_ = 0;         // 上一次播放结束的时间戳（毫秒）
@@ -169,6 +178,7 @@ private:
     // Event handlers
     void HandleStateChangedEvent();
     void HandleToggleChatEvent();
+    void HandleToggleLowPowerEvent();
     void HandleStartListeningEvent();
     void HandleStopListeningEvent();
     void HandleNetworkConnectedEvent();

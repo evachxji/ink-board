@@ -17,11 +17,10 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "config.h"
-#include "panel_config.h"
-#include "panel_json.h"
 #include "provider_json.h"
 #include "panel_utils.h"
 #include "refresh_schedule.h"
+#include "trading_schedule.h"
 #include "wifi_manager.h"
 
 namespace panel_network {
@@ -136,6 +135,8 @@ struct FetchMessage {
 
 int64_t last_sntp_us = 0;
 int64_t last_location_us = 0;
+int64_t last_trading_calendar_us = 0;
+panel::TradingCalendar trading_calendar;
 double cached_latitude = 0;
 double cached_longitude = 0;
 bool location_valid = false;
@@ -146,6 +147,13 @@ TaskHandle_t weather_task_handle = nullptr;
 StaticTask_t weather_task_tcb;
 bool weather_force_location = false;
 char *weather_json = nullptr;
+
+SemaphoreHandle_t aux_request = nullptr;
+SemaphoreHandle_t aux_done = nullptr;
+TaskHandle_t aux_task_handle = nullptr;
+StaticTask_t aux_task_tcb;
+int aux_calendar_year = 0;
+char *aux_json = nullptr;
 
 char *request_json_alloc(const char *label, const char *url, const char *key = "") {
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -195,12 +203,78 @@ char *request_weather_json(bool force_location) {
     return json;
 }
 
+int trading_calendar_request_year(bool force_all) {
+    const std::time_t now = std::time(nullptr);
+    std::tm local = {};
+    localtime_r(&now, &local);
+    const int year = local.tm_year + 1900;
+    if (year < 2024) {
+        ESP_LOGW(kTag, "Trading calendar skipped: local time is not valid");
+        return -1;
+    }
+    if (!force_all && !panel::trading_calendar_refresh_due(
+            last_trading_calendar_us, esp_timer_get_time(), trading_calendar, year)) return 0;
+    return year;
+}
+
+char *request_trading_calendar_json(int year) {
+    char url[160];
+    std::snprintf(url, sizeof(url), "https://timor.tech/api/holiday/year/%d", year);
+    return request_json_alloc("TradingCalendar", url);
+}
+
+bool apply_trading_calendar_json(char *json, int year) {
+    panel::TradingCalendar updated;
+    const bool ok = json && panel::parse_trading_calendar_json(json, year, updated);
+    if (ok) {
+        trading_calendar = updated;
+        last_trading_calendar_us = esp_timer_get_time();
+        ESP_LOGI(kTag, "Trading calendar updated: year=%d; next automatic refresh after 30 days", year);
+    } else {
+        // 失败后下个 5 分钟周期重试；无当年缓存时 is_trading_session 退化为普通工作日。
+        ESP_LOGW(kTag, "Trading calendar refresh failed; using cached year or weekday fallback");
+    }
+    std::free(json);
+    return ok;
+}
+
+bool trading_session_now() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local = {};
+    localtime_r(&now, &local);
+    return panel::is_trading_session(local, trading_calendar);
+}
+
 void weather_worker_task(void *) {
     for (;;) {
         xSemaphoreTake(weather_request, portMAX_DELAY);
         weather_json = request_weather_json(weather_force_location);
         xSemaphoreGive(weather_done);
     }
+}
+
+void aux_worker_task(void *) {
+    for (;;) {
+        xSemaphoreTake(aux_request, portMAX_DELAY);
+        if (aux_calendar_year > 0) {
+            aux_json = request_trading_calendar_json(aux_calendar_year);
+        } else {
+            aux_json = request_json_alloc("Kimi 02", KIMI_USAGE_API_URL, KIMI_API_KEY_02);
+        }
+        xSemaphoreGive(aux_done);
+    }
+}
+
+void start_aux_calendar(int year) {
+    aux_calendar_year = year;
+    aux_json = nullptr;
+    xSemaphoreGive(aux_request);
+}
+
+void start_aux_kimi02() {
+    aux_calendar_year = 0;
+    aux_json = nullptr;
+    xSemaphoreGive(aux_request);
 }
 
 bool apply_result(panel::PanelData &data, FetchMessage &message,
@@ -229,9 +303,6 @@ bool apply_result(panel::PanelData &data, FetchMessage &message,
                      data.kimi[account].weekly.valid ? 1 : 0, data.kimi[account].weekly.percent);
             break;
         }
-        case FetchRegion::kAll:
-            if (message.ok) changed = panel::parse_panel_json(message.json, data);
-            break;
         case FetchRegion::kTime:
             break;
     }
@@ -263,10 +334,30 @@ void start_weather_worker() {
         return;
     }
     ESP_LOGI(kTag, "Weather worker started with 8 KiB PSRAM stack");
+
+    if (!aux_request) aux_request = xSemaphoreCreateBinary();
+    if (!aux_done) aux_done = xSemaphoreCreateBinary();
+    if (!aux_request || !aux_done) {
+        ESP_LOGW(kTag, "Auxiliary worker semaphore allocation failed; using dual/serial fetch");
+        return;
+    }
+    auto *aux_stack = static_cast<StackType_t *>(heap_caps_malloc(8192, MALLOC_CAP_SPIRAM));
+    if (!aux_stack) {
+        ESP_LOGW(kTag, "Auxiliary worker PSRAM stack allocation failed; using dual/serial fetch");
+        return;
+    }
+    aux_task_handle = xTaskCreateStatic(aux_worker_task, "FetchAux", 8192, nullptr, 1,
+                                        aux_stack, &aux_task_tcb);
+    if (!aux_task_handle) {
+        std::free(aux_stack);
+        ESP_LOGW(kTag, "Auxiliary worker creation failed; using dual/serial fetch");
+        return;
+    }
+    ESP_LOGI(kTag, "Auxiliary fetch worker started with 8 KiB PSRAM stack");
 }
 
 bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *context,
-                      bool force_location, bool weather_only) {
+                      bool force_all, bool weather_only) {
     if (!wifi_connected()) {
         if (weather_only) data.weather_valid = false;
         else panel::clear_network_data(data);
@@ -276,17 +367,21 @@ bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *cont
     bool changed = false;
     data.weather_valid = false;
     const uint32_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const uint32_t minimum_internal = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     auto &audio = Application::GetInstance().GetAudioService();
     const bool audio_ready = audio.IsAfeWakeWord() && !audio.IsAudioProcessorRunning();
     const bool parallel_weather = !weather_only && parallel_fetch_available(
         free_internal, weather_task_handle != nullptr && audio_ready);
+    const bool parallel_aux = !weather_only && third_fetch_available(
+        free_internal, minimum_internal, aux_task_handle != nullptr, audio_ready);
     if (parallel_weather) {
         weather_json = nullptr;
-        weather_force_location = force_location;
+        weather_force_location = force_all;
         xSemaphoreGive(weather_request);
     }
-    ESP_LOGI(kTag, "Fetch mode: %s (free internal=%u bytes)",
-             parallel_weather ? "parallel" : "serial", static_cast<unsigned>(free_internal));
+    ESP_LOGI(kTag, "Fetch lanes (max): %u (free internal=%u, minimum=%u bytes)",
+             1U + (parallel_weather ? 1U : 0U) + (parallel_aux ? 1U : 0U),
+             static_cast<unsigned>(free_internal), static_cast<unsigned>(minimum_internal));
     auto fetch_json = [&](FetchRegion region, const char *label, const char *url, const char *key) {
         char *json = request_json_alloc(label, url, key);
         FetchMessage message = {region, json, json != nullptr};
@@ -294,20 +389,33 @@ bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *cont
     };
 
     if (!weather_only) {
-        data.gold_valid = false;
-        data.breadth_valid = false;
-        for (int i = 0; i < 3; ++i) data.indices_valid[i] = false;
+        const bool market_due = force_all || trading_session_now();
+        const int calendar_year = trading_calendar_request_year(force_all);
+        bool aux_calendar = parallel_aux && calendar_year > 0;
+        if (aux_calendar) {
+            start_aux_calendar(calendar_year);
+        } else if (calendar_year > 0) {
+            apply_trading_calendar_json(request_trading_calendar_json(calendar_year), calendar_year);
+        }
+
+        if (market_due) {
+            data.gold_valid = false;
+            data.breadth_valid = false;
+            for (int i = 0; i < 3; ++i) data.indices_valid[i] = false;
+        } else {
+            ESP_LOGD(kTag, "Market refresh skipped outside the trading session");
+        }
         for (int i = 0; i < 2; ++i) {
             data.kimi[i].interval.valid = false;
             data.kimi[i].weekly.valid = false;
         }
 
-        // Only this task and the persistent weather worker perform panel HTTPS,
-        // so a parallel cycle has at most two active connections.
-        fetch_json(FetchRegion::kMarket, "Market", MARKET_API_URL, "");
-        fetch_json(FetchRegion::kBreadth, "Breadth", MARKET_BREADTH_API_URL, "");
+        const bool have_kimi02 = std::strlen(KIMI_API_KEY_02) > 0;
+        bool aux_kimi02 = parallel_aux && !aux_calendar && have_kimi02;
+        if (aux_kimi02) start_aux_kimi02();
 
-        if (force_location || refresh_due(last_sntp_us, esp_timer_get_time(), kSntpIntervalUs)) {
+        // SNTP 与辅助链路的日历/Kimi 请求重叠执行，不占额外 TLS 连接。
+        if (force_all || refresh_due(last_sntp_us, esp_timer_get_time(), kSntpIntervalUs)) {
             if (sync_time(15000)) {
                 last_sntp_us = esp_timer_get_time();
                 ESP_LOGI(kTag, "SNTP synchronized; next automatic refresh after 30 minutes");
@@ -317,25 +425,46 @@ bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *cont
             }
         }
 
-        const char *kimi_keys[] = {KIMI_API_KEY_01, KIMI_API_KEY_02};
-        for (int i = 0; i < 2; ++i) {
-            if (std::strlen(kimi_keys[i]) > 0) {
-                fetch_json(i == 0 ? FetchRegion::kKimi01 : FetchRegion::kKimi02,
-                           i == 0 ? "Kimi 01" : "Kimi 02", KIMI_USAGE_API_URL, kimi_keys[i]);
-            } else if (callback) {
-                callback(i == 0 ? FetchRegion::kKimi01 : FetchRegion::kKimi02, context);
-            }
+        if (market_due) {
+            fetch_json(FetchRegion::kMarket, "Market", MARKET_API_URL, "");
+            fetch_json(FetchRegion::kBreadth, "Breadth", MARKET_BREADTH_API_URL, "");
+        }
+
+        if (aux_calendar) {
+            xSemaphoreTake(aux_done, portMAX_DELAY);
+            char *json = aux_json;
+            aux_json = nullptr;
+            apply_trading_calendar_json(json, calendar_year);
+            aux_calendar = false;
+        }
+        if (parallel_aux && !aux_kimi02 && have_kimi02) {
+            start_aux_kimi02();
+            aux_kimi02 = true;
+        }
+
+        if (std::strlen(KIMI_API_KEY_01) > 0) {
+            fetch_json(FetchRegion::kKimi01, "Kimi 01", KIMI_USAGE_API_URL, KIMI_API_KEY_01);
+        } else if (callback) {
+            callback(FetchRegion::kKimi01, context);
+        }
+        if (aux_kimi02) {
+            xSemaphoreTake(aux_done, portMAX_DELAY);
+            FetchMessage message = {FetchRegion::kKimi02, aux_json, aux_json != nullptr};
+            aux_json = nullptr;
+            changed = apply_result(data, message, callback, context) || changed;
+        } else if (have_kimi02) {
+            fetch_json(FetchRegion::kKimi02, "Kimi 02", KIMI_USAGE_API_URL, KIMI_API_KEY_02);
+        } else if (callback) {
+            callback(FetchRegion::kKimi02, context);
         }
     }
 
     if (parallel_weather) xSemaphoreTake(weather_done, portMAX_DELAY);
-    char *weather_response = parallel_weather ? weather_json : request_weather_json(force_location);
+    char *weather_response = parallel_weather ? weather_json : request_weather_json(force_all);
     weather_json = nullptr;
     FetchMessage weather = {FetchRegion::kWeather, weather_response, weather_response != nullptr};
     changed = apply_result(data, weather, callback, context) || changed;
 
-    if (!weather_only && std::strlen(PANEL_DATA_URL) > 0)
-        fetch_json(FetchRegion::kAll, "Panel", PANEL_DATA_URL, PANEL_DATA_TOKEN);
     return changed;
 }
 

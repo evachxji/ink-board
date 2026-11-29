@@ -168,6 +168,33 @@ int Canvas::draw_text_clipped(int x, int y, int max_width, const char *text, int
     return pen_x - x;
 }
 
+void Canvas::draw_text_scrolled(int x, int y, int max_width, const char *text, int size,
+                                int x_offset, FontKind kind, bool black) {
+    const BitmapFont *font = find_font(size, kind == FontKind::kNumeric);
+    if (!font || !text || max_width <= 0) return;
+    int pen_x = x + x_offset;
+    const char *cursor = text;
+    while (*cursor) {
+        const uint32_t cp = next_utf8(cursor);
+        const Glyph *glyph = find_glyph(font, cp);
+        if (!glyph) glyph = find_glyph(font, '?');
+        if (!glyph) continue;
+        if (pen_x >= x + max_width) break;
+        if (pen_x + glyph->advance > x) {
+            for (int yy = 0; yy < glyph->height; ++yy) {
+                for (int xx = 0; xx < glyph->width; ++xx) {
+                    const int px = pen_x + glyph->x_offset + xx;
+                    if (px < x || px >= x + max_width) continue;
+                    if (kFontPixels[glyph->offset + yy * glyph->stride + xx / 8] &
+                        (0x80 >> (xx % 8)))
+                        set_pixel(px, y + glyph->y_offset + yy, black);
+                }
+            }
+        }
+        pen_x += glyph->advance;
+    }
+}
+
 std::size_t Canvas::black_count() const {
     std::size_t count = 0;
     for (std::size_t i = 0; i < pixels_.size(); ++i) {

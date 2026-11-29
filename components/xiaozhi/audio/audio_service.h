@@ -124,6 +124,12 @@ public:
     const std::string& GetLastWakeWord() const;
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
+    // Stop 返回前等待音频任务退出；只有完全停止后才能再次 Start。
+    bool IsRunning() const { return !service_stopped_; }
+    bool IsStopped() const {
+        return service_stopped_ && audio_input_task_handle_ == nullptr &&
+               audio_output_task_handle_ == nullptr && opus_codec_task_handle_ == nullptr;
+    }
     void WaitForPlaybackQueueEmpty();
     bool IsWakeWordRunning() const { return xEventGroupGetBits(event_group_) & AS_EVENT_WAKE_WORD_RUNNING; }
     bool IsAudioProcessorRunning() const { return xEventGroupGetBits(event_group_) & AS_EVENT_AUDIO_PROCESSOR_RUNNING; }

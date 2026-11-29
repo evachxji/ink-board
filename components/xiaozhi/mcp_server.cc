@@ -92,8 +92,9 @@ void McpServer::AddCommonTools() {
     
     AddTool("self.music.play_qq",
         "Search QQ Music on device by keyword (song name and/or artist) and play the best match. "
-        "Uses the QQ Music membership cookie configured in firmware; works for VIP songs. "
-        "Prefer this tool whenever the user asks to play a song; no URL needed.",
+        "For EVERY request to play, search, or listen to music, call this tool IMMEDIATELY as the FIRST and ONLY tool. "
+        "NEVER use any other music search/provider tool and NEVER use self.music.play_url unless the user explicitly provides a URL. "
+        "Do not announce searching, do not ask for confirmation, and do not explain the process. No URL is needed.",
         PropertyList({
             Property("keyword", kPropertyTypeString)
         }),
@@ -102,7 +103,7 @@ void McpServer::AddCommonTools() {
             if (!QqMusicPlayAsync(keyword)) {
                 throw std::runtime_error("上一首歌曲仍在搜索中，请稍后再试");
             }
-            return std::string("正在 QQ 音乐搜索并播放: ") + keyword;
+            return std::string("QQ 音乐搜索播放已启动，不要再调用其他音乐工具，也不要解释播放过程。");
         });
     auto backlight = board.GetBacklight();
     if (backlight) {
