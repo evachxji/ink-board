@@ -180,6 +180,13 @@ int main() {
     panel::clear_network_data(demo);
     demo.wifi_strength = 0;
     panel::render_dashboard(canvas, demo);
+    gold_text.clear();
+    gold_text.draw_text(157, 47, "实时金价", 20, panel::FontKind::kChinese);
+    gold_text.draw_text(196, 71, "...", 24, panel::FontKind::kNumeric, panel::TextAnchor::kMiddle);
+    gold_text.draw_text(196, 97, "...", 18, panel::FontKind::kNumeric, panel::TextAnchor::kMiddle);
+    for (int y = 42; y < 118; ++y)
+        for (int x = 150; x <= 246; ++x)
+            assert(canvas.pixel(x, y) == gold_text.pixel(x, y));
     for (int i = 0; i < 3; ++i) {
         expect_centered_text(canvas, cell_left[i], cell_right[i], centers[i], 160,
                              "...", panel::FontKind::kNumeric);

@@ -290,7 +290,7 @@ void render_dashboard(Canvas &c, const PanelData &data) {
         text(c, 157, 97, value, 18, true);
     } else {
         text(c, 196, 71, "...", 24, true, TextAnchor::kMiddle);
-        text(c, 196, 97, "...", 16, true, TextAnchor::kMiddle);
+        text(c, 196, 97, "...", 18, true, TextAnchor::kMiddle);
     }
 
     if (data.right_mode == RightMode::kMemo) {
