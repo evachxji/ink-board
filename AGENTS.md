@@ -30,7 +30,7 @@ ESP32-S3-RLCD-4.2 的 400×300、1-bit 数据面板。固件直接绘制 framebu
 
 - `main/dashboard.cpp`：屏幕布局；视觉修改后必须重新生成并目检主机预览。
 - `main/network.cpp`：通过小智 `WifiManager` 统一联网；天气/Kimi 每 5 分钟，行情只在交易日交易时段，SNTP 每 30 分钟，IP 定位每 24 小时，交易日历每 30 天；短按 KEY 只切换右栏；长按 KEY 强制全部网络服务并额外执行 SNTP。天气与辅助请求常驻任务使用 PSRAM 栈，内存允许时最多三路 HTTPS（天气、日历/Kimi 02、面板主请求），JSON 统一由面板任务写回；第三路要求当前内部 RAM ≥48 KiB、历史最低余量 ≥24 KiB 且音频空闲，否则降为双路；内部 RAM 低于 24 KiB、AFE 未就绪或对话处理运行时退为串行。响应缓冲区使用 PSRAM。
-- `main/xiaozhi_board.*`：已验证的 ES8311/ES7210 引脚、共享 I2C 和 GPIO0 BOOT 行为；BOOT 在启动阶段进入配网，正常运行时切换完整 AI / 低功耗纯面板模式。纯面板模式停止全部音频任务并 light sleep，Wi-Fi 保持 MAX_MODEM，BOOT/KEY 唤醒。
+- `main/xiaozhi_board.*`：已验证的 ES8311/ES7210 引脚和共享 I2C；BOOT 由面板按键任务轮询，短按切换完整 AI / 低功耗纯面板模式，长按 5 秒进入配网。纯面板模式停止全部音频任务并 light sleep，Wi-Fi 保持 MAX_MODEM，BOOT/KEY 唤醒，配网期间禁止 light sleep。
 - `main/xiaozhi_display.*`、`main/xiaozhi_ui.h`：把小智 STT/TTS 和状态映射到底部对话栏；空闲时无图标且无对话栏。
 - `main/memo.*`：待办校验、最多 10 条、JSON 持久化格式；`self.memo.add/list/done/clear` 与参考项目兼容。
 - `components/xiaozhi/`：从本机已验证项目移植的小智核心和 MIT 许可证，不包含其天气、音乐或备忘录 UI。
@@ -44,7 +44,7 @@ ESP32-S3-RLCD-4.2 的 400×300、1-bit 数据面板。固件直接绘制 framebu
 
 - 温湿度只使用本机 SHTC3，网络天气不得覆盖传感器值。
 - 天气通过当前公网 IP 获取大致经纬度，再请求 Open-Meteo；定位缓存 24 小时，开机和长按 KEY 强制更新定位，不要恢复为固定城市。
-- 金价默认东方财富 Au99.99（人民币/克），不是金店饰品价；与指数、涨跌家数共用交易时段，非交易时段允许不更新。
+- 金价使用新浪 Au99.99（人民币/克），不是金店饰品价；与指数、涨跌家数共用交易时段，非交易时段允许不更新。
 - 交易日历使用 `https://timor.tech/api/holiday/year/{year}`，开机/长按 KEY 强制请求，成功缓存 30 天并跨年更新；周末和法定节假日休市，调休周末仍休市。自动行情时段为 09:30–11:35、13:00–15:05，后 5 分钟用于收盘补刷；无当年年历时退化为普通工作日。
 - 三个指数固定为上证、沪深300、创业板；涨跌幅显示剩余方向箭头时不要改变整体居中。
 - Kimi 只使用 `https://api.kimi.com/coding/v1/usages` 编程额度接口，不换用开放平台余额接口。

@@ -15,6 +15,7 @@
 #include "reminder_sound.h"
 #include "application.h"
 #include "board.h"
+#include "wifi_board.h"
 #include "display.h"
 
 #include <cmath>
@@ -141,12 +142,12 @@ void on_fetch_region(panel_network::FetchRegion region, void *) {
 
 void key_task(void *) {
     gpio_config_t config = {};
-    config.pin_bit_mask = 1ULL << 18;
+    config.pin_bit_mask = (1ULL << GPIO_NUM_18) | (1ULL << GPIO_NUM_0);
     config.mode = GPIO_MODE_INPUT;
     config.pull_up_en = GPIO_PULLUP_ENABLE;
     ESP_ERROR_CHECK(gpio_config(&config));
     KeyDebounce debounce;
-    KeyDebounce boot_debounce;
+    KeyDebounce boot_debounce(kBootLongPressMs);
     for (;;) {
         const uint32_t now_ms = static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
         const KeyEvent event = debounce.update(gpio_get_level(GPIO_NUM_18) == 0, now_ms);
@@ -156,7 +157,13 @@ void key_task(void *) {
         if (event != KeyEvent::kNone)
             xEventGroupSetBits(key_events,
                                event == KeyEvent::kLongPress ? kLongKeyEventBit : kKeyEventBit);
-        if (boot_event == KeyEvent::kShortPress) {
+        if (boot_event == KeyEvent::kLongPress) {
+            auto &app = Application::GetInstance();
+            if (app.GetDeviceState() != kDeviceStateWifiConfiguring) {
+                ESP_LOGI(kTag, "BOOT held for 5 seconds: entering Wi-Fi config mode");
+                static_cast<WifiBoard &>(Board::GetInstance()).EnterWifiConfigMode();
+            }
+        } else if (boot_event == KeyEvent::kShortPress) {
             auto &app = Application::GetInstance();
             const DeviceState state = app.GetDeviceState();
             // light sleep 后原按钮 ISR 不再产生第二次点击；运行状态统一走轮询，避免双触发。
@@ -342,7 +349,7 @@ void panel_task(void *) {
             // light sleep 会跳过松开采样；先完成消抖，保证下一次按下仍能产生事件。
             vTaskDelay(pdMS_TO_TICKS(2));
             last_wake = xTaskGetTickCount();
-        } else if (app.CanPanelSleep()) {
+        } else if (app.CanPanelSleep() && app.GetDeviceState() != kDeviceStateWifiConfiguring) {
             light_sleep_until_panel_work(last_minute, last_fetch);
             // light sleep 期间 FreeRTOS tick 可能暂停，恢复正常轮询前重新对齐。
             last_wake = xTaskGetTickCount();
@@ -360,14 +367,9 @@ void panel_task(void *) {
             ESP_LOGI(kTag, "Right view: %s", right_mode == panel::RightMode::kMemo ? "memo" : "Kimi");
         } else if (key_event == KeyEvent::kLongPress) {
             ESP_LOGI(kTag, "KEY long press: refreshing all network services");
-            panel::clear_network_data(data);
-            flush_display_regions(kRegionNetwork);
             if (panel_network::wifi_connected()) {
                 panel_network::fetch_panel_data(data, on_fetch_region, nullptr, true, false);
                 wifi_was_connected = panel_network::wifi_connected();
-            } else {
-                data.weather_valid = false;
-                flush_display_regions(kRegionWeather);
             }
         }
 
@@ -382,10 +384,6 @@ void panel_task(void *) {
             check_memo_reminders();
             const bool wifi_now_connected = panel_network::wifi_connected();
             data.wifi_strength = panel_network::signal_bars();
-            if (!wifi_now_connected && wifi_was_connected) {
-                panel::clear_network_data(data);
-                flush_display_regions(kRegionNetwork);
-            }
             wifi_was_connected = wifi_now_connected;
             sample_sensor();
             sample_battery();
@@ -397,6 +395,14 @@ void panel_task(void *) {
         }
 
         now = esp_timer_get_time() / 1000000;
+        if (panel_network::wifi_connected() && !wifi_was_connected) {
+            ESP_LOGI(kTag, "Wi-Fi connected: refreshing all network services");
+            data.wifi_strength = panel_network::signal_bars();
+            flush_display_regions(kRegionStatus);
+            panel_network::fetch_panel_data(data, on_fetch_region, nullptr, true, false);
+            wifi_was_connected = true;
+            last_fetch = esp_timer_get_time() / 1000000;
+        }
         if (now - last_fetch >= 300) {
             panel_network::fetch_panel_data(data, on_fetch_region);
             wifi_was_connected = panel_network::wifi_connected();

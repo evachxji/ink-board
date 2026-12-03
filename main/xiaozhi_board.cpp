@@ -1,8 +1,6 @@
 #include "xiaozhi_board.h"
 
-#include "application.h"
 #include "codecs/box_audio_codec.h"
-#include "button.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "mcp_server.h"
@@ -14,7 +12,7 @@ namespace {
 
 class InkBoard : public WifiBoard {
 public:
-    InkBoard() : boot_button_(GPIO_NUM_0) {
+    InkBoard() {
         i2c_master_bus_config_t config = {};
         config.i2c_port = I2C_NUM_0;
         config.sda_io_num = GPIO_NUM_13;
@@ -25,14 +23,6 @@ public:
         ESP_ERROR_CHECK(i2c_new_master_bus(&config, &i2c_bus_));
         shared_i2c_bus_ = i2c_bus_;
 
-        boot_button_.OnClick([this]() {
-            auto &app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting) {
-                EnterWifiConfigMode();
-                return;
-            }
-            // 运行状态下的 AI 开关由 key_task 轮询处理，保证 light sleep 后仍可恢复。
-        });
         InitializeMemoTools();
     }
 
@@ -99,7 +89,6 @@ private:
     }
 
     i2c_master_bus_handle_t i2c_bus_ = nullptr;
-    Button boot_button_;
     InkBoardDisplay display_;
     static i2c_master_bus_handle_t shared_i2c_bus_;
 };

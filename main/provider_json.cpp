@@ -155,40 +155,39 @@ bool parse_weather_api_json(const char *json, PanelData &data) {
 }
 
 bool parse_market_api_json(const char *json, PanelData &data) {
-    cJSON *root = cJSON_ParseWithOpts(json, nullptr, true);
-    cJSON *diff = object(object(root, "data"), "diff");
-    if (!cJSON_IsArray(diff)) {
-        cJSON_Delete(root);
-        return false;
-    }
     PanelData updated = data;
     bool changed = false;
-    cJSON *quote = nullptr;
-    cJSON_ArrayForEach(quote, diff) {
-        const char *name = text(quote, "f14");
-        double price, change;
-        if (!name || !number(quote, "f2", price)) continue;
-        if (std::strcmp(name, "黄金9999") == 0) {
-            if (number(quote, "f4", change)) {
-                updated.gold_price = price;
-                updated.gold_change = change;
-                updated.gold_valid = true;
-                changed = true;
-            }
-            continue;
-        }
-        int index = -1;
-        if (std::strcmp(name, "上证指数") == 0) index = 0;
-        else if (std::strcmp(name, "沪深300") == 0) index = 1;
-        else if (std::strcmp(name, "创业板指") == 0) index = 2;
-        if (index >= 0 && number(quote, "f3", change)) {
+    const char *symbols[] = {"hq_str_s_sh000001", "hq_str_s_sh000300", "hq_str_s_sz399006"};
+    for (int index = 0; index < 3; ++index) {
+        const char *quote = std::strstr(json, symbols[index]);
+        const char *name = quote ? std::strchr(quote, '"') : nullptr;
+        const char *values = name ? std::strchr(name, ',') : nullptr;
+        double price, change_amount, change_percent;
+        if (values && std::sscanf(values + 1, "%lf,%lf,%lf",
+                                  &price, &change_amount, &change_percent) == 3) {
             updated.indices[index].value = price;
-            updated.indices[index].change_percent = change;
+            updated.indices[index].change_percent = change_percent;
             updated.indices_valid[index] = true;
             changed = true;
         }
     }
-    cJSON_Delete(root);
+
+    const char *gold = std::strstr(json, "hq_str_gds_AU9999");
+    const char *values = gold ? std::strchr(gold, '"') : nullptr;
+    if (values) {
+        ++values;
+        double price, previous_close;
+        const char *previous = values;
+        for (int field = 0; field < 7 && previous; ++field)
+            previous = std::strchr(previous + 1, ',');
+        if (std::sscanf(values, "%lf", &price) == 1 && previous &&
+            std::sscanf(previous + 1, "%lf", &previous_close) == 1) {
+            updated.gold_price = price;
+            updated.gold_change = price - previous_close;
+            updated.gold_valid = true;
+            changed = true;
+        }
+    }
     if (changed) data = updated;
     return changed;
 }

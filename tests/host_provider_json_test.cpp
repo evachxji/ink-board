@@ -20,19 +20,19 @@ int main() {
     assert(data.temperature == 23);  // Network weather never replaces the SHTC3 reading.
     assert(!panel::parse_weather_api_json("{}", data));
 
-    const char *market = R"json({"data":{"diff":[
-      {"f2":3606.49,"f3":3.73,"f14":"上证指数"},
-      {"f2":4063.06,"f3":4.17,"f14":"沪深300"},
-      {"f2":2443.96,"f3":-1.61,"f14":"创业板指"},
-      {"f2":779.96,"f3":-0.52,"f4":-4.08,"f14":"黄金9999"}
-    ]}})json";
+    const char *market = R"text(var hq_str_s_sh000001="上证指数,3664.02,-3.74,-0.10,4429836,72871992";
+var hq_str_s_sh000300="沪深300,4055.28,-20.81,-0.51,1488803,37509770";
+var hq_str_s_sz399006="创业板指,2465.36,-18.94,-0.76,28845468,16491573";
+var hq_str_gds_AU9999="790.49,0,788.51,788.60,791.00,776.02,15:06:09,773.80,779.00,359542,50.00,15.00,2026-12-03,黄金99";)text";
     assert(panel::parse_market_api_json(market, data));
-    assert(data.indices[0].value == 3606.49);
-    assert(data.indices[1].change_percent == 4.17);
-    assert(data.indices[2].change_percent == -1.61);
-    assert(data.gold_price == 779.96 && data.gold_change == -4.08 && data.gold_valid);
+    assert(data.indices[0].value == 3664.02);
+    assert(data.indices[1].change_percent == -0.51);
+    assert(data.indices[2].change_percent == -0.76);
+    assert(data.gold_price == 790.49 && data.gold_valid);
+    assert(data.gold_change > 16.689 && data.gold_change < 16.691);
     assert(data.indices_valid[0] && data.indices_valid[1] && data.indices_valid[2]);
-    assert(!panel::parse_market_api_json("{\"data\":null}", data));
+    assert(!panel::parse_market_api_json("", data));
+    assert(!panel::parse_market_api_json("var hq_str_s_sh000001=\"bad\";", data));
 
     const char *breadth = R"json({"data":{"fenbu":[{"-1":71},{"-10":2},{"0":12},{"1":114},{"10":1332},{"11":417}]}})json";
     assert(panel::parse_breadth_api_json(breadth, data));

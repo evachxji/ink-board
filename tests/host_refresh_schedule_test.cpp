@@ -30,6 +30,13 @@ int main() {
     assert(!third_fetch_available(kThirdFetchMinFreeBytes, kThirdFetchMinLowWaterBytes, true, false));
     assert(third_fetch_available(kThirdFetchMinFreeBytes, kThirdFetchMinLowWaterBytes, true, true));
 
+    // The observed Eastmoney header-read failure gets three fresh connection attempts.
+    assert(http_fetch_header_retry_due(0x7004, 1));
+    assert(http_fetch_header_retry_due(0x7004, 2));
+    assert(!http_fetch_header_retry_due(0x7004, 3));
+    assert(!http_fetch_header_retry_due(0x7002, 1));
+    assert(!http_fetch_header_retry_due(0, 1));
+
     KeyDebounce key;
     assert(key.update(true, 100) == KeyEvent::kNone);
     assert(key.update(true, 139) == KeyEvent::kNone);
@@ -80,6 +87,23 @@ int main() {
     assert(long_key.update(true, 2000) == KeyEvent::kNone);
     assert(long_key.update(false, 2100) == KeyEvent::kNone);
     assert(long_key.update(false, 2140) == KeyEvent::kNone);
+
+    // BOOT 独立使用 5 秒长按，达到阈值只触发一次，松开不补发短按。
+    KeyDebounce boot_key(kBootLongPressMs);
+    assert(boot_key.update(true, 100) == KeyEvent::kNone);
+    assert(boot_key.update(true, 140) == KeyEvent::kNone);
+    assert(boot_key.update(true, 5139) == KeyEvent::kNone);
+    assert(boot_key.update(true, 5140) == KeyEvent::kLongPress);
+    assert(boot_key.update(true, 9000) == KeyEvent::kNone);
+    assert(boot_key.update(false, 9040) == KeyEvent::kNone);
+    assert(boot_key.update(false, 9080) == KeyEvent::kNone);
+
+    // 5 秒前松开仍是短按，用于切换 AI / 纯面板模式。
+    KeyDebounce short_boot(kBootLongPressMs);
+    assert(short_boot.update(true, 100) == KeyEvent::kNone);
+    assert(short_boot.update(true, 140) == KeyEvent::kNone);
+    assert(short_boot.update(false, 5000) == KeyEvent::kNone);
+    assert(short_boot.update(false, 5040) == KeyEvent::kShortPress);
 
     std::puts("refresh_schedule tests passed");
     return 0;

@@ -17,6 +17,11 @@ inline bool third_fetch_available(uint32_t free_internal_bytes, uint32_t minimum
            minimum_free_bytes >= kThirdFetchMinLowWaterBytes;
 }
 
+constexpr int kHttpFetchHeaderMaxAttempts = 3;
+inline bool http_fetch_header_retry_due(int error, int attempt) {
+    return error == 0x7004 && attempt > 0 && attempt < kHttpFetchHeaderMaxAttempts;
+}
+
 inline bool refresh_due(int64_t last_success_us, int64_t now_us, int64_t interval_us) {
     return last_success_us <= 0 || now_us < last_success_us ||
            now_us - last_success_us >= interval_us;
@@ -30,6 +35,7 @@ inline int64_t panel_sleep_timeout_us(int64_t now_us, int64_t last_minute_s, int
 }
 
 constexpr uint32_t kKeyLongPressMs = 800;
+constexpr uint32_t kBootLongPressMs = 5000;
 enum class KeyEvent { kNone, kShortPress, kLongPress };
 
 struct KeyDebounce {
@@ -38,6 +44,10 @@ struct KeyDebounce {
     uint32_t changed_at_ms = 0;
     uint32_t pressed_at_ms = 0;
     bool long_sent = false;
+    uint32_t long_press_ms;
+
+    KeyDebounce(uint32_t long_press_duration_ms = kKeyLongPressMs)
+        : long_press_ms(long_press_duration_ms) {}
 
     bool polling_active() const { return raw_pressed || stable_pressed; }
 
@@ -55,7 +65,7 @@ struct KeyDebounce {
                 return KeyEvent::kShortPress;
             }
         }
-        if (stable_pressed && !long_sent && now_ms - pressed_at_ms >= kKeyLongPressMs) {
+        if (stable_pressed && !long_sent && now_ms - pressed_at_ms >= long_press_ms) {
             long_sent = true;
             return KeyEvent::kLongPress;
         }

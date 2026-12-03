@@ -90,30 +90,40 @@ bool sync_time(uint32_t timeout_ms) {
 
 bool request_json(const char *label, const char *url, const char *key, ResponseBuffer &response,
                   esp_err_t *error_out = nullptr) {
-    response.length = 0;
-    response.overflow = false;
-    esp_http_client_config_t config = {};
-    config.url = url;
-    config.event_handler = http_event;
-    config.user_data = &response;
-    config.timeout_ms = 12000;
-    config.crt_bundle_attach = esp_crt_bundle_attach;
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client) return false;
     const int64_t started_us = esp_timer_get_time();
-    esp_http_client_set_header(client, "Accept", "application/json");
-    if (key && std::strlen(key) > 0) {
-        char authorization[384];
-        const int written = std::snprintf(authorization, sizeof(authorization), "Bearer %s", key);
-        if (written > 0 && static_cast<size_t>(written) < sizeof(authorization))
-            esp_http_client_set_header(client, "Authorization", authorization);
-        else
-            ESP_LOGW(kTag, "%s key too long; request will be unauthenticated", label);
+    esp_err_t result = ESP_FAIL;
+    int status = -1;
+    for (int attempt = 1; ; ++attempt) {
+        response.length = 0;
+        response.overflow = false;
+        esp_http_client_config_t config = {};
+        config.url = url;
+        config.event_handler = http_event;
+        config.user_data = &response;
+        config.timeout_ms = 12000;
+        config.crt_bundle_attach = esp_crt_bundle_attach;
+        esp_http_client_handle_t client = esp_http_client_init(&config);
+        if (!client) return false;
+        esp_http_client_set_header(client, "Accept", "application/json");
+        if (std::strcmp(label, "Market") == 0)
+            esp_http_client_set_header(client, "Referer", "https://finance.sina.com.cn/");
+        if (key && std::strlen(key) > 0) {
+            char authorization[384];
+            const int written = std::snprintf(authorization, sizeof(authorization), "Bearer %s", key);
+            if (written > 0 && static_cast<size_t>(written) < sizeof(authorization))
+                esp_http_client_set_header(client, "Authorization", authorization);
+            else
+                ESP_LOGW(kTag, "%s key too long; request will be unauthenticated", label);
+        }
+        result = esp_http_client_perform(client);
+        status = esp_http_client_get_status_code(client);
+        esp_http_client_cleanup(client);
+        if (!http_fetch_header_retry_due(static_cast<int>(result), attempt)) break;
+        ESP_LOGW(kTag, "%s response header read failed; retrying (%d/%d)",
+                 label, attempt + 1, kHttpFetchHeaderMaxAttempts);
+        vTaskDelay(pdMS_TO_TICKS(250));
     }
-    const esp_err_t result = esp_http_client_perform(client);
     if (error_out) *error_out = result;
-    const int status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
     const bool ok = result == ESP_OK && status == 200 && !response.overflow && response.length > 0;
     if (ok) {
         response.data[response.length] = '\0';
@@ -358,21 +368,17 @@ void start_weather_worker() {
 
 bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *context,
                       bool force_all, bool weather_only) {
-    if (!wifi_connected()) {
-        if (weather_only) data.weather_valid = false;
-        else panel::clear_network_data(data);
-        return false;
-    }
+    if (!wifi_connected()) return false;
 
     bool changed = false;
-    data.weather_valid = false;
+    const bool market_due = !weather_only && (force_all || trading_session_now());
     const uint32_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const uint32_t minimum_internal = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     auto &audio = Application::GetInstance().GetAudioService();
     const bool audio_ready = audio.IsAfeWakeWord() && !audio.IsAudioProcessorRunning();
-    const bool parallel_weather = !weather_only && parallel_fetch_available(
+    const bool parallel_weather = !weather_only && !market_due && parallel_fetch_available(
         free_internal, weather_task_handle != nullptr && audio_ready);
-    const bool parallel_aux = !weather_only && third_fetch_available(
+    const bool parallel_aux = !weather_only && !market_due && third_fetch_available(
         free_internal, minimum_internal, aux_task_handle != nullptr, audio_ready);
     if (parallel_weather) {
         weather_json = nullptr;
@@ -389,7 +395,6 @@ bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *cont
     };
 
     if (!weather_only) {
-        const bool market_due = force_all || trading_session_now();
         const int calendar_year = trading_calendar_request_year(force_all);
         bool aux_calendar = parallel_aux && calendar_year > 0;
         if (aux_calendar) {
@@ -398,17 +403,8 @@ bool fetch_panel_data(panel::PanelData &data, FetchCallback callback, void *cont
             apply_trading_calendar_json(request_trading_calendar_json(calendar_year), calendar_year);
         }
 
-        if (market_due) {
-            data.gold_valid = false;
-            data.breadth_valid = false;
-            for (int i = 0; i < 3; ++i) data.indices_valid[i] = false;
-        } else {
+        if (!market_due)
             ESP_LOGD(kTag, "Market refresh skipped outside the trading session");
-        }
-        for (int i = 0; i < 2; ++i) {
-            data.kimi[i].interval.valid = false;
-            data.kimi[i].weekly.valid = false;
-        }
 
         const bool have_kimi02 = std::strlen(KIMI_API_KEY_02) > 0;
         bool aux_kimi02 = parallel_aux && !aux_calendar && have_kimi02;

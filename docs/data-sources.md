@@ -8,8 +8,8 @@
 |---|---|---|---|
 | 当前公网 IP 所在地天气图标 | Open-Meteo | 无 | 200，返回 `current.weather_code` |
 | 本地温湿度 | SHTC3，继续使用现有驱动 | 无 | 不访问天气接口 |
-| 上证、沪深300、创业板指 | 东方财富 `ulist.np/get` | 无 | 200，一次返回三项 |
-| 金价（人民币/克） | 东方财富 Au99.99（黄金9999） | 无 | 200，可与指数合并请求 |
+| 上证、沪深300、创业板指 | 新浪 `hq.sinajs.cn` | `Referer` | 200，与金价一次合并返回 |
+| 金价（人民币/克） | 新浪 Au99.99（`gds_AU9999`） | `Referer` | 200，人民币/克 |
 | 涨跌/下跌家数 | 东方财富涨跌分布 | 无 | 200，需按分布桶求和 |
 | Kimi 01 / 02 的 Slide / Week | Kimi Code `coding/v1/usages` | 各账号 Code API Key | 无有效 Key 返回 401，端点存在 |
 | Kimi 开放平台余额（备用，不用于替代订阅额度） | Moonshot `/v1/users/me/balance` | 开放平台 API Key | 无有效 Key 返回 401，端点存在 |
@@ -34,27 +34,19 @@ https://{API_HOST}/v7/weather/now?location=120.674231,28.003352&key={QWEATHER_KE
 
 ### 2. 指数与金价
 
-一次请求三大指数：
+一次请求三大指数和 Au99.99：
 
 ```text
-https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006&fields=f2,f3,f4,f12,f14&fltt=2
+https://hq.sinajs.cn/list=s_sh000001,s_sh000300,s_sz399006,gds_AU9999
 ```
 
-- `1.000001`：上证指数。
-- `1.000300`：沪深300。
-- `0.399006`：创业板指。
-- 数组 `data.diff[]`：`f14` 名称、`f2` 最新点位、`f3` 涨跌幅百分比。金价另取 `f4` 涨跌额（人民币/克）。
-- `fltt=2` 让价格及百分比直接以小数返回，避免默认整数倍率造成误读。
+请求必须带 `Referer: https://finance.sina.com.cn/`，否则返回 403。响应为 GBK 文本：
 
-可将金价合并在同一请求中：
+- `s_sh000001`、`s_sh000300`、`s_sz399006` 分别对应上证指数、沪深300、创业板指；逗号字段 1 为最新点位，字段 3 为涨跌幅百分比。
+- `gds_AU9999` 为 Au99.99，字段 0 为人民币/克最新价，字段 7 为前收盘价；涨跌额按“最新价 - 前收盘价”计算，不是金店饰品价。
+- 2026-12-03 已通过 ESP32-S3 实机请求：HTTP 200，348 字节；金价和指数区域随响应刷新。
 
-```text
-https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.399006,118.AU9999&fields=f2,f3,f4,f12,f14&fltt=2
-```
-
-`118.AU9999` 返回名称为“黄金9999”，`f2` 为人民币/克价格，`f4` 为涨跌额。面板若继续显示“金价”，应在接入说明中明确采用 Au99.99，而不是金店饰品金价。
-
-其他常用指数代码（按需添加，不扩大当前三列布局）：
+东方财富 `ulist.np/get` 曾用于合并行情，但 2026-12-03 实机持续出现 `ESP_ERR_HTTP_FETCH_HEADER (0x7004)`，重试、浏览器请求头、K 线端点和串行请求均未稳定恢复，因此不再作为当前主源。其 secid 备查如下：
 
 | 指数 | secid |
 |---|---|
@@ -63,12 +55,6 @@ https://push2.eastmoney.com/api/qt/ulist.np/get?secids=1.000001,1.000300,0.39900
 | 中证500 | `1.000905` |
 | 中证1000 | `1.000852` |
 | 北证50 | `0.899050` |
-
-备用：新浪文本接口，需要请求头 `Referer: https://finance.sina.com.cn/`：
-
-```text
-https://hq.sinajs.cn/list=s_sh000001,s_sh000300,s_sz399006
-```
 
 金价备用（民生金，不是 Au99.99）：
 
@@ -131,7 +117,7 @@ Authorization: Bearer {MOONSHOT_API_KEY}
 - 激活与版本入口：`https://api.tenclass.net/xiaozhi/ota/`，协议实现复用本机已验证的小智工程，不换用其他大模型 REST 接口。
 - 用户话术：`stt.text`；AI 分句回复：`tts.sentence_start.text`。语音为 Opus，本地唤醒模型为 `wn9_nihaoxiaozhi_tts`，使用 ES8311 / ES7210 和设备端 AEC。
 - 无已保存 Wi-Fi 或连接超时后，`78/esp-wifi-connect` 启动 `Xiaozhi-xxxx` 热点、DNS captive portal 与 `http://192.168.4.1` 网页，凭据写入 NVS。
-- GPIO0 BOOT 在启动阶段用于进入配网；正常运行时切换完整 AI / 低功耗纯面板模式。关闭 AI 会停止音乐 HTTP 流、对话/TTS、唤醒词、AFE 和音频任务，关闭 codec 后进入 light sleep；Wi-Fi 保持 MAX_MODEM。
+- GPIO0 BOOT 短按切换完整 AI / 低功耗纯面板模式，长按 5 秒进入配网。关闭 AI 会停止音乐 HTTP 流、对话/TTS、唤醒词、AFE 和音频任务，关闭 codec 后进入 light sleep；Wi-Fi 保持 MAX_MODEM，配网期间不进入 light sleep。
 - 真实唤醒、线上 STT/TTS、BOOT 按键和 RLCD 对话栏肉眼效果必须分别实测，不能由主机预览或构建成功推定。
 
 ### 7. 待办事项
