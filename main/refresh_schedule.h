@@ -4,17 +4,9 @@
 constexpr int64_t kSntpIntervalUs = 30LL * 60 * 1000000;
 constexpr int64_t kLocationIntervalUs = 24LL * 60 * 60 * 1000000;
 constexpr uint32_t kParallelFetchMinFreeBytes = 24 * 1024;
-constexpr uint32_t kThirdFetchMinFreeBytes = 48 * 1024;
-constexpr uint32_t kThirdFetchMinLowWaterBytes = 24 * 1024;
 
 inline bool parallel_fetch_available(uint32_t free_internal_bytes, bool worker_ready) {
     return worker_ready && free_internal_bytes >= kParallelFetchMinFreeBytes;
-}
-
-inline bool third_fetch_available(uint32_t free_internal_bytes, uint32_t minimum_free_bytes,
-                                  bool worker_ready, bool audio_ready) {
-    return worker_ready && audio_ready && free_internal_bytes >= kThirdFetchMinFreeBytes &&
-           minimum_free_bytes >= kThirdFetchMinLowWaterBytes;
 }
 
 constexpr int kHttpFetchHeaderMaxAttempts = 3;

@@ -23,13 +23,6 @@ int main() {
     assert(parallel_fetch_available(kParallelFetchMinFreeBytes * 2, true));
     assert(!parallel_fetch_available(kParallelFetchMinFreeBytes * 2, false));
 
-    // 第三路只在当前内存与历史最低余量都充足、音频空闲时开启。
-    assert(!third_fetch_available(kThirdFetchMinFreeBytes - 1, 64 * 1024, true, true));
-    assert(!third_fetch_available(kThirdFetchMinFreeBytes, kThirdFetchMinLowWaterBytes - 1, true, true));
-    assert(!third_fetch_available(kThirdFetchMinFreeBytes, kThirdFetchMinLowWaterBytes, false, true));
-    assert(!third_fetch_available(kThirdFetchMinFreeBytes, kThirdFetchMinLowWaterBytes, true, false));
-    assert(third_fetch_available(kThirdFetchMinFreeBytes, kThirdFetchMinLowWaterBytes, true, true));
-
     // The observed Eastmoney header-read failure gets three fresh connection attempts.
     assert(http_fetch_header_retry_due(0x7004, 1));
     assert(http_fetch_header_retry_due(0x7004, 2));
@@ -61,7 +54,7 @@ int main() {
     assert(slept_key.polling_active());
     assert(slept_key.update(false, 540) == KeyEvent::kShortPress);
     assert(!slept_key.polling_active());
-    // 第二次短按仍产生事件，面板据此从待办切回 Kimi。
+    // 第二次短按仍产生事件，用于验证消抖状态可重复使用。
     assert(slept_key.update(true, 600) == KeyEvent::kNone);
     assert(slept_key.polling_active());
     assert(slept_key.update(true, 640) == KeyEvent::kNone);
@@ -69,7 +62,7 @@ int main() {
     assert(slept_key.update(false, 740) == KeyEvent::kShortPress);
     assert(!slept_key.polling_active());
 
-    // 短按只在松开消抖后产生切换事件，不触发长按刷新。
+    // 短按只在松开消抖后产生事件，不触发长按。
     KeyDebounce short_key;
     assert(short_key.update(true, 0) == KeyEvent::kNone);
     assert(short_key.update(true, 40) == KeyEvent::kNone);

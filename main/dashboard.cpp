@@ -27,26 +27,6 @@ void box(Canvas &c, int x0, int y0, int x1, int y1, bool black = true) {
 
 
 
-void progress_bar(Canvas &c, int x, int y, int width, int height, int percent) {
-    c.draw_rect(x, y, x + width - 1, y + height - 1);
-    const int inner_width = width - 4;
-    const int filled = inner_width * clamp_percent(percent) / 100;
-    if (filled > 0) c.fill_rect(x + 2, y + 2, filled, height - 4);
-}
-
-void quota(Canvas &c, int label_y, const char *label, const Quota &value, bool weekly) {
-    char caption[40];
-    text(c, 264, label_y, label, 15);
-    if (!weekly) text(c, 265, label_y, label, 15);
-    if (value.valid && format_quota_caption(value.reset_seconds, value.percent, caption, sizeof(caption), weekly))
-        text(c, 392, label_y - 1, caption, 15, true, TextAnchor::kRight);
-    else
-        text(c, 392, label_y - 1, "...", 15, true, TextAnchor::kRight);
-    // The bar represents remaining capacity, not used capacity.
-    progress_bar(c, 264, label_y + 17, 129, 13, value.valid ? value.percent : 0);
-}
-
-
 void breadth_bar(Canvas &c, const PanelData &data) {
     const int x0 = 8, y0 = 262, x1 = 246, y1 = 276;
     if (!data.breadth_valid) {
@@ -293,17 +273,7 @@ void render_dashboard(Canvas &c, const PanelData &data) {
         text(c, 196, 97, "...", 18, true, TextAnchor::kMiddle);
     }
 
-    if (data.right_mode == RightMode::kMemo) {
-        memo_panel(c, data);
-    } else {
-        text(c, 264, 43, "KIMI 01", 15, true);
-        quota(c, 69, "Slide", data.kimi[0].interval, false);
-        quota(c, 119, "Week", data.kimi[0].weekly, true);
-        c.draw_line(264, 165, 392, 165);
-        text(c, 264, 174, "KIMI 02", 15, true);
-        quota(c, 200, "Slide", data.kimi[1].interval, false);
-        quota(c, 250, "Week", data.kimi[1].weekly, true);
-    }
+    memo_panel(c, data);
 
     // Three large index columns, followed by decline-left/advance-right breadth.
     box(c, 8, 118, 246, 119);

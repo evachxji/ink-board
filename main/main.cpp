@@ -56,23 +56,18 @@ SemaphoreHandle_t display_mutex = nullptr;
 void check_memo_reminders();
 
 SemaphoreHandle_t memo_mutex = nullptr;
-const int kKeyEventBit = BIT0;
-const int kLongKeyEventBit = BIT1;
+const int kLongKeyEventBit = BIT0;
 
 void update_clock_from_system();
 
 const uint32_t kRegionStatus = 1U << 0;
 const uint32_t kRegionWeather = 1U << 1;
 const uint32_t kRegionGold = 1U << 2;
-const uint32_t kRegionKimi01 = 1U << 3;
-const uint32_t kRegionKimi02 = 1U << 4;
+const uint32_t kRegionMemo = 1U << 3;
 const uint32_t kRegionIndices = 1U << 5;
 const uint32_t kRegionBreadth = 1U << 6;
 const uint32_t kRegionChat = 1U << 7;
-const uint32_t kRegionNetwork = kRegionWeather | kRegionGold | kRegionKimi01 |
-                                kRegionKimi02 | kRegionIndices | kRegionBreadth;
-const uint32_t kRegionMinute = kRegionStatus | kRegionWeather |
-                               kRegionKimi01 | kRegionKimi02;
+const uint32_t kRegionMinute = kRegionStatus | kRegionWeather;
 
 struct DashboardRegion {
     uint32_t mask;
@@ -84,8 +79,7 @@ const DashboardRegion kDashboardRegions[] = {
     {kRegionStatus, "status", 0, 0, 399, 35},
     {kRegionWeather, "weather/sensor", 8, 42, 145, 109},
     {kRegionGold, "gold", 150, 42, 246, 109},
-    {kRegionKimi01, "Kimi 01", 256, 36, 399, 164},
-    {kRegionKimi02, "Kimi 02", 256, 165, 399, 299},
+    {kRegionMemo, "memo", 256, 36, 399, 299},
     {kRegionIndices, "indices", 8, 120, 246, 210},
     {kRegionBreadth, "breadth", 8, 212, 246, 299},
     {kRegionChat, "chat", panel::kChatBubbleX0, panel::kChatBubbleY0,
@@ -131,8 +125,6 @@ void on_fetch_region(panel_network::FetchRegion region, void *) {
         case FetchRegion::kWeather: flush_display_regions(kRegionWeather); break;
         case FetchRegion::kMarket: flush_display_regions(kRegionGold | kRegionIndices); break;
         case FetchRegion::kBreadth: flush_display_regions(kRegionBreadth); break;
-        case FetchRegion::kKimi01: flush_display_regions(kRegionKimi01); break;
-        case FetchRegion::kKimi02: flush_display_regions(kRegionKimi02); break;
         case FetchRegion::kTime:
             update_clock_from_system();
             flush_display_regions(kRegionStatus);
@@ -154,9 +146,8 @@ void key_task(void *) {
         const KeyEvent boot_event = boot_debounce.update(gpio_get_level(GPIO_NUM_0) == 0, now_ms);
         key_polling_active.store(debounce.polling_active(), std::memory_order_relaxed);
         boot_polling_active.store(boot_debounce.polling_active(), std::memory_order_relaxed);
-        if (event != KeyEvent::kNone)
-            xEventGroupSetBits(key_events,
-                               event == KeyEvent::kLongPress ? kLongKeyEventBit : kKeyEventBit);
+        if (event == KeyEvent::kLongPress)
+            xEventGroupSetBits(key_events, kLongKeyEventBit);
         if (boot_event == KeyEvent::kLongPress) {
             auto &app = Application::GetInstance();
             if (app.GetDeviceState() != kDeviceStateWifiConfiguring) {
@@ -189,10 +180,6 @@ KeyEvent consume_key_event() {
     if (bits & kLongKeyEventBit) {
         xEventGroupClearBits(key_events, kLongKeyEventBit);
         return KeyEvent::kLongPress;
-    }
-    if (bits & kKeyEventBit) {
-        xEventGroupClearBits(key_events, kKeyEventBit);
-        return KeyEvent::kShortPress;
     }
     return KeyEvent::kNone;
 }
@@ -357,15 +344,7 @@ void panel_task(void *) {
             vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(25));
         }
         const KeyEvent key_event = consume_key_event();
-        if (key_event == KeyEvent::kShortPress) {
-            ESP_LOGI(kTag, "KEY short press: switching right view only");
-            xSemaphoreTake(memo_mutex, portMAX_DELAY);
-            panel::toggle_right_mode(data);
-            const panel::RightMode right_mode = data.right_mode;
-            xSemaphoreGive(memo_mutex);
-            flush_display_regions(kRegionKimi01 | kRegionKimi02);
-            ESP_LOGI(kTag, "Right view: %s", right_mode == panel::RightMode::kMemo ? "memo" : "Kimi");
-        } else if (key_event == KeyEvent::kLongPress) {
+        if (key_event == KeyEvent::kLongPress) {
             ESP_LOGI(kTag, "KEY long press: refreshing all network services");
             if (panel_network::wifi_connected()) {
                 panel_network::fetch_panel_data(data, on_fetch_region, nullptr, true, false);
@@ -379,7 +358,6 @@ void panel_task(void *) {
         int64_t now = esp_timer_get_time() / 1000000;
         if (now - last_minute >= 60) {
             last_minute += 60;
-            panel::tick_panel(data, 60);
             update_clock_from_system();
             check_memo_reminders();
             const bool wifi_now_connected = panel_network::wifi_connected();
@@ -472,11 +450,10 @@ namespace {
 void save_memos_locked() {
     Settings settings("memo", true);
     settings.SetString("items", data.memos.to_json());
-    data.right_mode = panel::RightMode::kMemo;
 }
 
 void flush_memos() {
-    flush_display_regions(kRegionKimi01 | kRegionKimi02);
+    flush_display_regions(kRegionMemo);
 }
 // 到点待办：切待办页 + 屏幕通知；空闲时请求云端复述提醒，
 // 云端开始播报后先插入提示音再由小智音色承接，超时仅播提示音。
@@ -561,7 +538,6 @@ std::string xiaozhi_ui_memo_list() {
         if (!entry.time.empty()) result += entry.time + " ";
         result += entry.content + "\n";
     }
-    data.right_mode = panel::RightMode::kMemo;
     xSemaphoreGive(memo_mutex);
     flush_memos();
     return result;

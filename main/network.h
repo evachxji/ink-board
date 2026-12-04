@@ -2,7 +2,7 @@
 #include "panel_data.h"
 
 namespace panel_network {
-enum class FetchRegion { kWeather, kMarket, kBreadth, kKimi01, kKimi02, kTime };
+enum class FetchRegion { kWeather, kMarket, kBreadth, kTime };
 using FetchCallback = void (*)(FetchRegion region, void *context);
 bool wifi_configured();
 void start_weather_worker();

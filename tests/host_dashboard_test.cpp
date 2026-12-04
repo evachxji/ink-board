@@ -32,10 +32,6 @@ void use_live_demo(panel::PanelData &data) {
     data.stocks_up = 3482;
     data.stocks_down = 1786;
     data.breadth_valid = true;
-    data.kimi[0].interval = {68, 8040, true};
-    data.kimi[0].weekly = {85, 265500, true};
-    data.kimi[1].interval = {42, 2880, true};
-    data.kimi[1].weekly = {63, 435960, true};
 }
 
 int main() {
@@ -81,6 +77,12 @@ int main() {
     now.tm_hour = 14; now.tm_min = 26; now.tm_wday = 5;
     panel::set_panel_clock(demo, now);
     panel::render_dashboard(canvas, demo);
+    panel::Canvas memo_text;
+    memo_text.draw_text(264, 43, "待办", 16, panel::FontKind::kChinese);
+    memo_text.draw_text(264, 80, "暂无待办", 16, panel::FontKind::kChinese);
+    for (int y = 40; y < 100; ++y)
+        for (int x = 260; x < 395; ++x)
+            if (memo_text.pixel(x, y)) assert(canvas.pixel(x, y));
     assert(!canvas.pixel(0, 0));
     assert(!canvas.pixel(399, 0));
     assert(!canvas.pixel(0, 299));
@@ -154,12 +156,6 @@ int main() {
     bold_text.draw_text(384, 9, "93%", 16, panel::FontKind::kNumeric, panel::TextAnchor::kRight);
     for (int y = 9; y < 26; ++y)
         for (int x = 350; x <= 384; ++x)
-            assert(canvas.pixel(x, y) == bold_text.pixel(x, y));
-    bold_text.clear();
-    bold_text.draw_text(264, 69, "Slide", 15);
-    bold_text.draw_text(265, 69, "Slide", 15);
-    for (int y = 69; y < 86; ++y)
-        for (int x = 264; x <= 312; ++x)
             assert(canvas.pixel(x, y) == bold_text.pixel(x, y));
     assert(canvas.pixel(84, 130) && canvas.pixel(164, 130));
     assert(canvas.pixel(100, 211));
@@ -317,11 +313,8 @@ int main() {
     panel::render_dashboard(canvas, demo);
     assert(canvas.data() == idle_canvas.data());
 
-    assert(demo.right_mode == panel::RightMode::kKimi);
     for (int i = 0; i < memo::kMaxItems; ++i)
         assert(demo.memos.add("事项" + std::to_string(i + 1), i == 0 ? "15:00" : "") == memo::MemoError::kNone);
-    panel::toggle_right_mode(demo);
-    assert(demo.right_mode == panel::RightMode::kMemo);
     panel::render_dashboard(canvas, demo);
     for (int y = 0; y < 300; ++y)
         for (int x = 0; x < 254; ++x)
@@ -334,8 +327,7 @@ int main() {
         assert(row_has_pixels);
     }
     assert(canvas.save_pbm("tests/dashboard_memo_host.pbm"));
-    panel::toggle_right_mode(demo);
-    assert(demo.right_mode == panel::RightMode::kKimi);
+    demo.memos.clear();
     panel::render_dashboard(canvas, demo);
     assert(canvas.data() == idle_canvas.data());
     assert(canvas.save_pbm("tests/dashboard_host.pbm"));
